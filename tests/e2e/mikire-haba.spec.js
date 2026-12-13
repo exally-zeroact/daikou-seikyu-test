@@ -68,7 +68,8 @@ export function sokuru(allow) {
       const cs = getComputedStyle(p);
       if (cs.overflowX !== "visible" || cs.overflowY !== "visible") {
         const q = p.getBoundingClientRect();
-        if (r.right <= q.left || r.left >= q.right || r.bottom <= q.top || r.top >= q.bottom) return true;
+        if (r.right <= q.left || r.left >= q.right || r.bottom <= q.top || r.top >= q.bottom)
+          return true;
       }
     }
     return false;
@@ -82,28 +83,35 @@ export function sokuru(allow) {
     const cs = getComputedStyle(el);
     if (cs.position !== "fixed" && clippedAway(el, r)) continue;
     if ((r.right > W + 1 || r.left < -1) && !inScroller(el) && r.width < W * 3)
-      out.push("画面の外 " + name(el) + " " + Math.round(r.left) + "〜" + Math.round(r.right) + "/" + W);
+      out.push(
+        "画面の外 " + name(el) + " " + Math.round(r.left) + "〜" + Math.round(r.right) + "/" + W
+      );
     if ((el.tagName === "INPUT" || el.tagName === "TEXTAREA") && el.placeholder && !el.value) {
       cv.font = cs.fontStyle + " " + cs.fontWeight + " " + cs.fontSize + " " + cs.fontFamily;
       const tw = cv.measureText(el.placeholder).width;
       const iw = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
-      if (tw > iw + 1) out.push("薄い字が欄より長い " + name(el) + " " + Math.round(tw) + ">" + Math.round(iw));
+      if (tw > iw + 1)
+        out.push("薄い字が欄より長い " + name(el) + " " + Math.round(tw) + ">" + Math.round(iw));
     }
     const hides = cs.overflowX === "hidden" || cs.overflowX === "clip";
     const isBtn = el.tagName === "BUTTON" || el.getAttribute("role") === "button";
-    if ((hides || isBtn) && el.scrollWidth > el.clientWidth + 1 && (el.innerText || "").trim() && cs.textOverflow !== "ellipsis")
+    if (
+      (hides || isBtn) &&
+      el.scrollWidth > el.clientWidth + 1 &&
+      (el.innerText || "").trim() &&
+      cs.textOverflow !== "ellipsis"
+    )
       out.push("字が箱で切れる " + name(el) + " " + el.scrollWidth + ">" + el.clientWidth);
   }
   return out;
 }
 
 // ★パスワードを決め直す画面（メールから戻った人）★＝stops.js に無い所なので ここで足す
-//   ログイン前の所で 外に出てから ?pwreset=1 で 読み直す。閉じる時は 目印を消してから 入り直す
-const LOGIN = STOPS.find((s) => s.name === "ログイン前");
+//   ★N6 2026-12-13★ 再設定の札は「印＋鍵あり」の時だけ出る（鍵なし＝ログインの札で訳を言う）＝
+//   入ったまま ?pwreset=1 で 読み直す。閉じる時は 目印を消して 読み直す（鍵は 残る＝そのまま 入る）
 const RESET = {
   name: "パスワード決め直し",
   open: async (p) => {
-    await LOGIN.open(p);
     await p.evaluate(() => history.replaceState(null, "", location.pathname + "?pwreset=1"));
     await p.reload({ waitUntil: "load" });
     await p.waitForSelector("#loginReset", { state: "visible", timeout: 30000 });
@@ -111,7 +119,7 @@ const RESET = {
   },
   close: async (p) => {
     await p.evaluate(() => history.replaceState(null, "", location.pathname));
-    await LOGIN.close(p);
+    await p.reload({ waitUntil: "load" });
   },
 };
 const ALL = [...STOPS, RESET];

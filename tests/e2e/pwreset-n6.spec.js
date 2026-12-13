@@ -23,15 +23,23 @@ async function hiraku(page, path, { kagi }) {
 }
 const haitta = (page) => expect(page.locator("#acctLine")).toContainText("ログイン中");
 
-test("① 正しい リンク＋鍵あり＝再設定の 窓が 残り、決めると 入れて URL も 消える", async ({ page }) => {
+test("① 正しい リンク＋鍵あり＝再設定の 窓が 残り、決めると 入れて URL も 消える", async ({
+  page,
+}) => {
   const errors = await hiraku(page, URL0 + "?pwreset=1", { kagi: true });
   // 0.5・1.5・3秒（足した 時間）で 見る＝後から 閉じる 道も 拾う
-  for (const [ms, matsu] of [[500, 500], [1500, 1000], [3000, 1500]]) {
+  for (const [ms, matsu] of [
+    [500, 500],
+    [1500, 1000],
+    [3000, 1500],
+  ]) {
     await page.waitForTimeout(matsu);
     await expect(page.locator("#loginOv"), `★${ms}ms で 窓が 閉じた★`).toHaveClass(/open/);
     await expect(page.locator("#loginNew")).toBeVisible();
   }
-  await expect(page.locator("#acctLine"), "★決める 前に 入って しまった★").not.toContainText("ログイン中");
+  await expect(page.locator("#acctLine"), "★決める 前に 入って しまった★").not.toContainText(
+    "ログイン中"
+  );
   await page.locator("#loginNew").fill("atarashii99");
   await page.locator("#btnSetPass").click();
   await expect(page.locator("#loginOv")).not.toHaveClass(/open/);
@@ -52,9 +60,13 @@ test("② ふつうに 開く＋鍵あり＝そのまま 入る（窓は 出な�
 });
 
 test("③ 使用済みの リンク＋鍵あり＝印を 消して 普通に 入る（字は 出さない）", async ({ page }) => {
-  const errors = await hiraku(page, URL0 + "?pwreset=1#error=access_denied&error_code=otp_expired&error_description=x", {
-    kagi: true,
-  });
+  const errors = await hiraku(
+    page,
+    URL0 + "?pwreset=1#error=access_denied&error_code=otp_expired&error_description=x",
+    {
+      kagi: true,
+    }
+  );
   await haitta(page);
   await expect(page.locator("#loginOv")).not.toHaveClass(/open/);
   expect(page.url()).not.toContain("pwreset");

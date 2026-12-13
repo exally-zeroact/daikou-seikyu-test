@@ -48,6 +48,8 @@ export default defineConfig({
     { name: "画面", testIgnore: HEAVY, use: { ...devices["Desktop Chrome"] } },
     // ①' 見切れの網を WebKit でも（iPhone の Safari と同じ描き方）＝司さん 12-07「どんなサイズのスマホでも」
     { name: "見切れ(WebKit)", testMatch: "**/mikire-haba.spec.js", use: { ...devices["Desktop Safari"] } },
+    // ①'' パスワード再設定の 行き止まり（N6 2026-12-13）も iPhone の Safari で
+    { name: "再設定(WebKit)", testMatch: "**/pwreset-n6.spec.js", use: { ...devices["Desktop Safari"] } },
     // ②紙の組（重い）＝画面の組が終わってから・持ち時間120秒
     {
       name: "紙(重い)",

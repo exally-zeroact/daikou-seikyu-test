@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { STOPS, boot } from "./stops.js";
-import { recoveryUrl } from "./pwreset-link.js";
+import { HITO, recoveryUrl } from "./pwreset-link.js";
 
 // ============================================================
 // ★見切れの網（MIKIRE）★ 2026-12-08
@@ -113,7 +113,10 @@ export function sokuru(allow) {
 const RESET = {
   name: "パスワード決め直し",
   open: async (p) => {
-    await p.evaluate((u) => history.replaceState(null, "", location.pathname + u), recoveryUrl());
+    await p.evaluate(
+      (u) => history.replaceState(null, "", location.pathname + u),
+      recoveryUrl(HITO, "tpwanagainamaenomeeruadoresudesuyotottemonagai@example.invalid")
+    );
     await p.reload({ waitUntil: "load" });
     await p.waitForSelector("#loginReset", { state: "visible", timeout: 30000 });
     await p.waitForTimeout(400);

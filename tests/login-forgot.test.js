@@ -13,9 +13,8 @@
 //
 //   ★入れた物★
 //     ・送ったら「送りました」の札（★その住所が登録されているかは言わない★＝当てられてしまう）
-//     ・戻ってきた人には「新しいパスワードを決める」札 → updateUser → そのまま入れる
-//     ・戻ってきた人の見分け方を ★3通り★（目印 pwreset=1 ／ type=recovery ／ 合図 PASSWORD_RECOVERY）
-//       1通りだけだと Supabase の付け方が変わった日に ★黙って行き止まり★ になる
+//     ・戻ってきた人には「新しいパスワードを決める」札 → リンクの券で決める → ログインの札
+//       ★リンクでは誰もログインさせない★（PWRESET-IREKAWARI 2026-12-25・使っていた人が押し出された）
 //     ・戻り先に ★自分の目印★ を付ける。★倉庫の「戻ってよい一覧」に入っている事が前提★
 //
 //   ★見た目は この repo のまま★（theme / brand / logo は1文字も変えない）
@@ -39,17 +38,26 @@ function load() {
 const ken = (sub) => {
   const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
   return (
-    b({ alg: "HS256" }) + "." + b({ sub, exp: Math.floor(Date.now() / 1000) + 3600 }) + ".c2ln"
+    b({ alg: "HS256" }) +
+    "." +
+    b({ sub, email: sub + "@example.com", exp: Math.floor(Date.now() / 1000) + 3600 }) +
+    ".c2ln"
   );
 };
 const LINK_KEN = ken("hito-a");
 const LINK_URL = "/daikou-seikyu.html?pwreset=1#access_token=" + LINK_KEN + "&type=recovery";
-// 決め直しの送り先（fetch の PUT）を数える。hito＝今の控えの人（null＝誰も居ない）
-function okuri(sb, status, body, hito) {
+// 端末に残っているログイン（supabase-js の置き方）
+const NOKORI = "sb-souko-auth-token";
+const nokosu = (sub) =>
+  localStorage.setItem(
+    NOKORI,
+    JSON.stringify({ access_token: ken(sub), refresh_token: "r", expires_at: 1 })
+  );
+// 決め直しの送り先（fetch の PUT）を数える
+function okuri(sb, status, body) {
   const puts = [];
   sb.supabaseUrl = "https://souko.invalid";
   sb.supabaseKey = "kagi";
-  sb.auth.getSession = () => Promise.resolve({ data: { session: hito ? { user: hito } : null } });
   vi.stubGlobal("fetch", (u, o) => {
     puts.push({
       u,
@@ -77,6 +85,7 @@ async function kimeru(sb, puts) {
 afterEach(() => {
   vi.unstubAllGlobals();
   sessionStorage.clear();
+  localStorage.clear();
 });
 
 // 倉庫の代わり。呼ばれた回数と 渡された中身を控える。
@@ -104,7 +113,7 @@ function makeSb(opt) {
       return Promise.resolve(o.reset || {});
     };
   }
-  return { calls, auth };
+  return { calls, auth, supabaseUrl: "https://souko.invalid" };
 }
 
 function mountWith(opts, sb, onLogin) {
@@ -214,13 +223,48 @@ describe("★戻ってきた人の「その先」（これが無かった）★"
     });
   }
 
-  it("合図 PASSWORD_RECOVERY だけでは 札を出さない（合図は 全部のタブに来る＝別の人の物が変わる）", () => {
-    setUrl("/daikou-seikyu.html");
-    const sb = makeSb({});
-    mountWith({ app: "代行請求" }, sb);
-    sb.calls.onAuth("PASSWORD_RECOVERY");
+  it("★券は 部品より前に 取って URL から消す★（消さないと リンクの人が ログインする）", () => {
+    for (const href of [LINK_URL, "/daikou-seikyu.html#type=recovery&access_token=" + LINK_KEN]) {
+      sessionStorage.clear();
+      setUrl(href);
+      const L = load(); // mount より前＝createClient より前
+      expect(window.location.hash).toBe("");
+      expect(window.location.search).toBe("?pwreset=1");
+      expect(L.isRecovery()).toBe(true);
+      expect(load().isRecovery(), "読み直しても 札が続く").toBe(true);
+    }
+    setUrl("/daikou-seikyu.html"); // 目印の無い 普通の住所＝札を出さず 捨てる
+    expect(load().isRecovery()).toBe(false);
+    expect(sessionStorage.getItem("exl-link")).toBeNull();
+  });
+  it("登録の確認リンク（type=signup）には 触らない＝部品が今まで通り読む", () => {
+    setUrl("/daikou-seikyu.html#access_token=" + LINK_KEN + "&type=signup");
+    expect(load().isRecovery()).toBe(false);
+    expect(window.location.hash).toContain("type=signup");
+  });
+  it("置いた券の期限が切れたら 読み直した時に 捨てて訳を言う", () => {
+    setUrl(LINK_URL);
+    load();
+    const v = JSON.parse(sessionStorage.getItem("exl-link"));
+    const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    v.t = "x." + b({ sub: v.s, exp: Math.floor(Date.now() / 1000) - 5 }) + ".x";
+    sessionStorage.setItem("exl-link", JSON.stringify(v));
+    const { api } = mountWith({ app: "代行請求" }, makeSb({}));
+    api.show();
     expect($("loginNew")).toBeNull();
-    expect($("btnLogin")).not.toBeNull();
+    expect($("loginErr").textContent).toContain("このリンクは使えません");
+  });
+  it("断られた リンクで 開いたら 前に 置いた 別の リンクの券も 捨てる", () => {
+    setUrl(LINK_URL);
+    load();
+    setUrl("/daikou-seikyu.html?pwreset=1#error=access_denied&error_code=otp_expired");
+    expect(load().isRecovery()).toBe(false);
+    expect(sessionStorage.getItem("exl-link")).toBeNull();
+  });
+  it("だれのパスワードを決めるのか（券のメール）を 札に出す", () => {
+    setUrl(LINK_URL);
+    const { ov } = mountWith({ app: "代行請求" }, makeSb({}));
+    expect(ov.textContent).toContain("hito-a@example.com");
   });
   it("目印だけ（券なし）＝決め直しの 札は 出さず、見せた時に 訳を言う", () => {
     setUrl("/daikou-seikyu.html?pwreset=1");
@@ -240,27 +284,134 @@ describe("★戻ってきた人の「その先」（これが無かった）★"
     expect($("loginResetErr").textContent).toContain("6文字以上");
   });
 
-  it("決めたら ★リンクの人の券で★ 1回だけ送る／そのまま入れる／★目印がURLから消える★", async () => {
+  for (const na of ["誰も居ない", "変えた本人の前のログインが残る"]) {
+    it(`決めたら ★リンクの人の券で★ 1回だけ送る／ログインの札で言う／入れない（${na}）`, async () => {
+      if (na !== "誰も居ない") nokosu("hito-a");
+      const mae = localStorage.getItem(NOKORI);
+      const sb = makeSb({});
+      const r = await kimeru(sb, okuri(sb, 200, {}));
+      expect(r.puts).toEqual([
+        {
+          u: "https://souko.invalid/auth/v1/user",
+          ken: "Bearer " + LINK_KEN,
+          pw: "newpass1",
+          method: "PUT",
+        },
+      ]);
+      expect(sb.calls.update, "★今の控えの人で送っている★").toBe(0);
+      expect(r.hito, "★リンクで ログインさせている★").toBe("まだ");
+      expect($("loginErr").textContent).toContain("パスワードを変えました");
+      expect($("loginEmail").value).toBe("hito-a@example.com");
+      expect(window.location.search + window.location.hash).toBe("");
+      expect(sessionStorage.getItem("exl-link")).toBeNull();
+      expect(localStorage.getItem(NOKORI)).toBe(mae);
+    });
+  }
+  for (const [st, ji] of [
+    [200, "パスワードを変えました"],
+    [403, "このリンクは使えません"],
+  ]) {
+    it(`別の人が入っている（${st}）＝知らせだけ・★ログインの札を出さない★・その人のログインは触らない`, async () => {
+      nokosu("hito-b");
+      const mae = localStorage.getItem(NOKORI);
+      const sb = makeSb({});
+      const r = await kimeru(sb, okuri(sb, st, {}));
+      expect(r.puts.length).toBe(1);
+      expect($("loginNotice").textContent).toContain(ji);
+      expect($("btnNotice").textContent).toBe("とじる");
+      expect($("loginEmail")).toBeNull();
+      expect(localStorage.getItem(NOKORI)).toBe(mae);
+      expect(sessionStorage.getItem("exl-after"), "開き直した後の守りが続かない").not.toBeNull();
+    });
+  }
+  it("札の後に 端末のログインが残るのに 確かめられない＝ログインの札を出さない・入れたら終わる", () => {
+    nokosu("hito-b");
+    setUrl("/daikou-seikyu.html?pwreset=1#error=access_denied&error_code=otp_expired");
+    mountWith({ app: "代行請求" }, makeSb({})).api.show();
+    expect($("loginNotice").textContent).toContain("確かめられませんでした");
+    expect($("loginEmail")).toBeNull();
+    const { api } = mountWith({ app: "代行請求" }, makeSb({})); // 開き直しても 続く
+    api.show();
+    expect($("loginNotice")).not.toBeNull();
+    api.hide(); // 入っている人が 分かった
+    mountWith({ app: "代行請求" }, makeSb({})).api.show();
+    expect($("loginEmail"), "普通の起動まで 止めている").not.toBeNull();
+  });
+  it("別の倉庫の 古い控えは 数えない（確かめられない の札で 行き止まりに しない）", () => {
+    nokosu("hito-b");
+    localStorage.setItem("sb-furui-auth-token", localStorage.getItem(NOKORI));
+    localStorage.removeItem(NOKORI);
+    setUrl("/daikou-seikyu.html?pwreset=1");
+    mountWith({ app: "代行請求" }, makeSb({})).api.show();
+    expect($("loginEmail")).not.toBeNull();
+  });
+  it("壊れた ログインの控え＝誰も居ない扱い（確かめられない の札で 行き止まりに しない）", () => {
+    for (const v of ["{", "null", '{"access_token":"x"}']) {
+      localStorage.setItem(NOKORI, v);
+      setUrl("/daikou-seikyu.html?pwreset=1");
+      mountWith({ app: "代行請求" }, makeSb({})).api.show();
+      expect($("loginEmail")).not.toBeNull();
+    }
+  });
+  for (const [na, okuru] of [
+    ["つながらない", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["429", () => Promise.resolve({ status: 429, json: () => Promise.resolve({}) })],
+    ["500", () => Promise.resolve({ status: 500, json: () => Promise.resolve({}) })],
+  ]) {
+    it(`${na}＝変えたと言わない・札と券は残る`, async () => {
+      const sb = makeSb({});
+      okuri(sb, 200, {});
+      vi.stubGlobal("fetch", okuru);
+      await kimeru(sb, []);
+      expect($("loginResetErr").textContent).toContain("つながりません");
+      expect($("btnSetPass").disabled).toBe(false);
+      expect(sessionStorage.getItem("exl-link")).not.toBeNull();
+    });
+  }
+  it("返事が来ない＝30秒で諦める・送る間は どの釦も 効かない", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const sb = makeSb({});
+      okuri(sb, 200, {});
+      vi.stubGlobal(
+        "fetch",
+        (u, o) =>
+          new Promise((_, no) => o.signal.addEventListener("abort", () => no(new Error("abort"))))
+      );
+      const p = kimeru(sb, []);
+      await vi.advanceTimersByTimeAsync(29000);
+      await p;
+      expect($("btnSetPass").disabled).toBe(true);
+      expect($("btnResetBack").disabled).toBe(true);
+      await vi.advanceTimersByTimeAsync(1500);
+      expect($("btnSetPass").disabled).toBe(false);
+      expect($("loginResetErr").textContent).toContain("つながりません");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("返事だけ失われた後の 押し直し（前と同じ と断られる）＝変えたと言う", async () => {
     const sb = makeSb({});
-    const r = await kimeru(sb, okuri(sb, 200, {}, { id: "hito-a", email: "a@b.com" }));
-    expect(r.puts).toEqual([
-      {
-        u: "https://souko.invalid/auth/v1/user",
-        ken: "Bearer " + LINK_KEN,
-        pw: "newpass1",
-        method: "PUT",
-      },
-    ]);
-    expect(sb.calls.update, "★今の控えの人で送っている★").toBe(0);
-    expect(r.hito && r.hito.email).toBe("a@b.com");
-    expect(window.location.search + window.location.hash).toBe("");
-    expect(sessionStorage.getItem("exl-link")).toBeNull();
+    okuri(sb, 200, {});
+    let n = 0;
+    vi.stubGlobal("fetch", () =>
+      n++
+        ? Promise.resolve({
+            status: 422,
+            json: () => Promise.resolve({ error_code: "same_password" }),
+          })
+        : Promise.reject(new TypeError("Failed to fetch"))
+    );
+    await kimeru(sb, []);
+    await clickAsync("btnSetPass");
+    expect(n).toBe(2);
+    expect($("loginErr").textContent).toContain("パスワードを変えました");
   });
 
   it("決めるのに失敗したら 入れない・言葉で返す・札は残る", async () => {
     const sb = makeSb({});
     const no = { msg: "New password should be different from the old password." };
-    const r = await kimeru(sb, okuri(sb, 422, no, { id: "hito-a" }));
+    const r = await kimeru(sb, okuri(sb, 422, no));
     expect(r.hito).toBe("まだ");
     expect($("loginResetErr").textContent).toContain("前と違うパスワード");
     expect($("btnSetPass").disabled).toBe(false);
@@ -290,6 +441,82 @@ describe("★見た目と 前からの動きを壊していないか（回帰）
     const css = document.getElementById("exally-login-css").textContent;
     expect(css, "★渡した色が当たっていない★").toContain("#0a5fd0");
     expect(css, "★var() を使っている（この repo は禁止）★").not.toContain("var(--");
+  });
+
+  describe("ログインの札が出ている間に 別の画面で違う人が入った", () => {
+    const na = "sb-seikyu-test-auth-token";
+    const hito = (id, mail, kenMail) =>
+      localStorage.setItem(
+        na,
+        JSON.stringify({
+          user: mail ? { email: mail } : undefined,
+          access_token: "h." + btoa(JSON.stringify({ sub: id, email: kenMail })) + ".s",
+          refresh_token: "r",
+          expires_at: 9999999999,
+        })
+      );
+    const dasu = () => {
+      let kai = 0;
+      const sb = makeSb({});
+      sb.supabaseUrl = "https://seikyu-test.example";
+      for (const k of ["signInWithPassword", "signUp"]) {
+        sb.auth[k] = async () => {
+          kai++;
+          return { data: { session: {}, user: { email: "a@b.com" } }, error: null };
+        };
+      }
+      const ui = mountWith({ app: "代行請求" }, sb).api;
+      ui.show();
+      return { ui, kai: () => kai };
+    };
+    const osu = async (id) => {
+      $("loginEmail").value = "a@b.com";
+      $("loginPass").value = "secret1";
+      await clickAsync(id);
+    };
+    afterEach(() => localStorage.removeItem(na));
+
+    it.each(["btnLogin", "btnSignup"])("%s＝倉庫へ送らずに知らせる", async (id) => {
+      const d = dasu();
+      hito("hito-b");
+      d.ui.show(); // もう出ている札を また出しても 覚えた人は替わらない
+      await osu(id);
+      expect(d.kai()).toBe(0);
+      expect($("btnNotice")).toBeTruthy();
+      expect(document.body.textContent).toContain("別の画面で違う人が入っています");
+    });
+
+    it.each([
+      ["控えのメールが違う", "x@b.com", undefined],
+      ["券のメールが違う", undefined, "x@b.com"],
+      ["控えのメールが先（券だけ同じ）", "x@b.com", "a@b.com"],
+    ])("%s＝送らない", async (_n, mail, kenMail) => {
+      const d = dasu();
+      hito("hito-b", mail, kenMail);
+      await osu("btnLogin");
+      expect(d.kai()).toBe(0);
+      expect($("btnNotice")).toBeTruthy();
+    });
+
+    it.each([
+      ["btnLogin", "控え", " A@B.com ", undefined],
+      ["btnSignup", "控え", "a@b.com", undefined],
+      ["btnLogin", "券", undefined, "A@b.com"],
+    ])("%s・後から本人が入った（%sのメールが同じ）＝送る", async (id, _n, mail, kenMail) => {
+      const d = dasu();
+      hito("hito-a", mail, kenMail);
+      await osu(id);
+      expect(d.kai()).toBe(1);
+      expect($("btnNotice")).toBeFalsy();
+    });
+
+    it("出した時から居た人のままなら 今まで通り送る", async () => {
+      hito("hito-a");
+      const d = dasu();
+      await osu("btnLogin");
+      expect(d.kai()).toBe(1);
+      expect($("btnNotice")).toBeFalsy();
+    });
   });
 
   it("ふつうのログインは前のまま", async () => {
@@ -347,48 +574,21 @@ describe("★N6 使えない リンク・戻る道・人が 分からない時�
     expect(window.location.search).not.toContain("pwreset");
   });
 
-  it("再設定の 札に［ログイン画面へ戻る］が 在り、押すと ログインの 札へ（目印も 消える）", () => {
+  it("再設定の 札の［やめる］＝券と 目印を 捨てて 開き直す", () => {
     setUrl(LINK_URL);
     mountWith({ app: "代行請求" }, makeSb({}));
     expect($("btnResetBack"), "★戻る 道が 無い＝行き止まり★").not.toBeNull();
     $("btnResetBack").onclick();
-    expect($("loginNew")).toBeNull();
-    expect($("btnLogin")).not.toBeNull();
+    expect(sessionStorage.getItem("exl-link")).toBeNull();
     expect(window.location.search).not.toContain("pwreset");
-  });
-
-  it("決めたが 誰も入っていない＝入れない（白い画面に しない）・変えた事を 言う", async () => {
-    const sb = makeSb({});
-    const r = await kimeru(sb, okuri(sb, 200, {}, null));
-    expect(r.hito, "★人が 分からないまま onLogin(null)★").toBe("まだ");
+    mountWith({ app: "代行請求" }, makeSb({})).api.show();
     expect($("btnLogin")).not.toBeNull();
-    expect($("loginErr").textContent).toContain("パスワードを変えました");
-  });
-
-  it("変えた後に 控えの確かめが返らない＝5秒で区切り 変えた事を言う（固まらない）", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      const sb = makeSb({});
-      const puts = okuri(sb, 200, {}, null);
-      sb.auth.getSession = () => new Promise(() => {}); // 永遠に返らない
-      const p = kimeru(sb, puts);
-      await vi.advanceTimersByTimeAsync(20);
-      const r = await p;
-      expect($("btnSetPass").disabled, "まだ待っている").toBe(true);
-      await vi.advanceTimersByTimeAsync(5000);
-      expect(r.puts.length).toBe(1);
-      expect(r.hito).toBe("まだ");
-      expect($("btnSetPass"), "★札が固まったまま★").toBeNull();
-      expect($("loginErr").textContent).toContain("パスワードを変えました");
-      expect($("btnLogin").disabled).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect($("loginErr").textContent).toBe("");
   });
 
   it("倉庫が 券を 断った（403）＝入れない・訳の 字・送るのは 1回", async () => {
     const sb = makeSb({});
-    const r = await kimeru(sb, okuri(sb, 403, { msg: "invalid JWT" }, { id: "hito-b" }));
+    const r = await kimeru(sb, okuri(sb, 403, { msg: "invalid JWT" }));
     expect(r.puts.length).toBe(1);
     expect(r.hito).toBe("まだ");
     expect($("loginErr").textContent).toContain(EXPIRED);

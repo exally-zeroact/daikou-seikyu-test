@@ -6,10 +6,20 @@ const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
 /** 偽の 倉庫が 自動で 入れる 人（fake-supabase.js の uid("test@example.com") と 同じ） */
 export const HITO = "u_testexamplec";
 
+/** 端末に 残っている ログイン（supabase-js の 置き方・sub の 人）を 置く */
+export async function nokosu(page, sub = HITO) {
+  const v = JSON.stringify({
+    access_token: `x.${b64({ sub })}.x`,
+    refresh_token: "r",
+    expires_at: 1,
+  });
+  await page.addInitScript((x) => localStorage.setItem("sb-fake-auth-token", x), v);
+}
+
 /** sub の 人の リンク（? の 目印から 後ろ全部） */
-export function recoveryUrl(sub = HITO) {
+export function recoveryUrl(sub = HITO, email = "test@example.com") {
   const exp = Math.floor(Date.now() / 1000) + 3600;
-  const t = [b64({ alg: "HS256", typ: "JWT" }), b64({ sub, exp }), "nise"].join(".");
+  const t = [b64({ alg: "HS256", typ: "JWT" }), b64({ sub, email, exp }), "nise"].join(".");
   return `?pwreset=1#access_token=${t}&expires_in=3600&refresh_token=nise&token_type=bearer&type=recovery`;
 }
 

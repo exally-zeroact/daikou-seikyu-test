@@ -21,6 +21,9 @@
       //   口で 見て、入った人の 鍵の 時だけ 通す。止めたら 板（kagiKireta）で 言う。
       if (!window.__EXALLY_FAKE_SB__ && !window.KagiFetch)
         throw new Error("lib/kagi-fetch.js が 読めていません（口が 無いまま 倉庫へ 出さない）");
+      // 再設定のリンクの券は この部品が先に取って # を消す。無いまま進むと リンクの人がログインしてしまう
+      if (!window.__EXALLY_FAKE_SB__ && !window.ExallyLogin)
+        throw new Error("exally-login.js が 読めていません");
       var SB =
         window.__EXALLY_FAKE_SB__ ||
         window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON, {

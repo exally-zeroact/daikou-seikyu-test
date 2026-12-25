@@ -86,7 +86,7 @@
       "color:" + c.muted + ";margin-left:6px;}",
       ".login-mark{max-width:190px;height:auto;display:block;margin:0 auto;}",
       ".login-title{font-size:15px;font-weight:700;color:" + c.title + ";margin:10px 0 2px;}",
-      ".login-sub{font-size:12px;color:" + c.muted + ";margin-bottom:16px;}",
+      ".login-sub{font-size:12px;color:" + c.muted + ";margin-bottom:16px;overflow-wrap:anywhere;}",
       // ★見える高さは 字に合わせる★（2026-11-19 司さん「どのアプリでも何回もゆうてる」）
       //   16px の字の枠→44px（比2.75）・14px の字のボタン→38px（比2.71）。押す所 44px は 見えない ::after で縦に広げる
       ".login-inp{width:100%;box-sizing:border-box;font-size:16px;height:44px;padding:0 14px;",
@@ -164,35 +164,30 @@
     return m;
   }
 
-  /* ★メールから戻ってきた人の見分け方を3通り持つ（2026-08-23）★
-       ①自分で付けた目印 pwreset=1（? でも # でも拾う）
-       ②Supabase が付ける type=recovery
-       ③Supabase からの合図 PASSWORD_RECOVERY（mount の中で拾う）
-     ★札を出すのは リンクの券（# の access_token）を持っている時だけ★（PWRESET-HITO 2026-12-25）。
-     目印だけで券が無い時は 行き止まりにせず 訳を言ってログインの札を出す。 */
+  /* ★メールから戻ってきた人★＝URL の # に リンクの券（access_token）を持っている人。
+     目印（pwreset=1）だけで券が無い時は 行き止まりにせず 訳を言ってログインの札を出す。 */
   var RESET_MARK = "pwreset=1";
   /* ★N6 2026-12-13★ 期限切れ・使用済みのリンクで来た人に出す字（行き止まりにしない） */
   var EXPIRED =
     "このリンクは使えません（期限切れか使用済み）。もう一度［パスワードを忘れた］から送ってください";
-  /* リンクが倉庫に断られた印（Supabase が # か ? に付ける）。
-     この時 supabase-js は前の鍵を消さない＝入っている人は普通に入れる（決めるのは boot が鍵の有無で） */
+  var kowareta = false; // リンクが倉庫に断られた（Supabase が # か ? に error を付ける）
   function linkError() {
-    try {
-      var h = String(location.hash || "") + "&" + String(location.search || "");
-      return /(^|[#&?])error_code=/.test(h) || /(^|[#&?])error=access_denied(&|$)/.test(h);
-    } catch (e) {
-      return false;
-    }
+    return kowareta;
   }
   /* ★PWRESET-HITO 2026-12-25★ 別の人のパスワードを変えない。
      前は「今 入っている人」で送っていた＝札を出したまま 別の人が入ると その人のパスワードが変わった。
      → リンクの券そのものを 読み込みの時に取って置き（部品 supabase-js が # を消す前）、送る時は その券だけを使う。
-     ・LINK＝{t: 券, s: リンクの人}。このタブだけ（sessionStorage）に置く＝読み直しても続く
-     ・目印（pwreset=1）は LINK が在る間は残す。捨てる時は dropLink の1つの口で まとめて消す
-     ・# の券の期限は見ない（時計のずれた端末でも送って倉庫に判じさせる）。置いてあった券だけ 期限切れなら捨てる */
+     ★リンクでは誰もログインさせない★（PWRESET-IREKAWARI 2026-12-25）
+     部品に # を読ませると 端末のログインが リンクの人に入れ替わり、使っていた人が押し出された。
+     → 部品（createClient）より前に 券を取り、URL の # を消す。使うのは 決める1回だけ。
+     ・LINK＝{t: 券, s: リンクの人, m: メール}。このタブだけ（sessionStorage）に置く＝読み直しても続く
+     ・目印（pwreset=1）は LINK が在る間は残す＝目印の無い普通の住所で開いた時は 札を出さず捨てる
+     ・# の券の期限は見ない（時計のずれた端末でも送って倉庫に判じさせる）。置いてあった券だけ 期限切れなら捨てる
+     ・AFTER＝{t: 訳, m: メール}。札の後、だれが入っているか分かるまで残す（読み直しても続く） */
   var LINK = null;
   var LINK_KEY = "exl-link";
-  var why = ""; // 使えないリンクで来た訳。札を初めて見せる時に1回だけ書く（入れた人の隠れた札には残さない）
+  var AFTER = null;
+  var AFTER_KEY = "exl-after";
   function claims(t) {
     try {
       var p = String(t).split(".")[1].replace(/-/g, "+").replace(/_/g, "/");
@@ -202,61 +197,97 @@
       return null;
     }
   }
-  function keepLink(v) {
+  function keep(key, v) {
     try {
-      if (v) sessionStorage.setItem(LINK_KEY, JSON.stringify(v));
-      else sessionStorage.removeItem(LINK_KEY);
+      if (v) sessionStorage.setItem(key, JSON.stringify(v));
+      else sessionStorage.removeItem(key);
     } catch (e) {
       /* 置けない端末＝この画面の間だけ持つ */
     }
   }
+  function kept(key) {
+    try {
+      return JSON.parse(sessionStorage.getItem(key) || "null");
+    } catch (e) {
+      return null;
+    }
+  }
+  function setAfter(v) {
+    AFTER = v;
+    keep(AFTER_KEY, v);
+  }
+  // メールを比べる形（前後の空きを取り 小文字）
+  function mailKata(m) {
+    return String(m || "")
+      .trim()
+      .toLowerCase();
+  }
+  // 端末に残っている この倉庫のログインの人（読むだけ・s＝id・m＝メール）。無い・壊れている＝null
+  //   鍵の名は 部品（supabase-js）の付け方＝sb-<倉庫の名>-auth-token。別の倉庫の古い控えは数えない
+  function stored(sb) {
+    try {
+      var na = "sb-" + new URL(sb.supabaseUrl).hostname.split(".")[0] + "-auth-token";
+      var v = JSON.parse(localStorage.getItem(na));
+      if (v && v.access_token && v.refresh_token && v.expires_at) {
+        var c = claims(v.access_token) || {};
+        return { s: c.sub || "", m: mailKata((v.user && v.user.email) || c.email) };
+      }
+    } catch (e) {
+      /* 読めない＝部品も使えない */
+    }
+    return null;
+  }
   function readLink() {
     var h = String(location.hash || "") + "&" + String(location.search || "");
     var mark = h.indexOf(RESET_MARK) >= 0;
-    var bad = linkError() || /(^|[#&?])error=/.test(h);
+    var q = new URLSearchParams(String(location.hash || "").slice(1));
+    var t = q.get("access_token");
+    var kita = mark || q.get("type") === "recovery";
+    kowareta = /(^|[#&?])error(_code)?=/.test(h);
     var v = null;
-    if (!bad) {
-      var q = new URLSearchParams(String(location.hash || "").slice(1));
-      var t = q.get("access_token");
-      if (t && q.get("type") === "recovery") {
-        var c = claims(t);
-        if (c && c.sub) v = { t: t, s: c.sub };
-      } else if (mark) {
-        try {
-          v = JSON.parse(sessionStorage.getItem(LINK_KEY) || "null");
-        } catch (e) {
-          v = null;
-        }
-        var k = v && claims(v.t);
-        if (!k || !k.sub || k.sub !== v.s || (k.exp && k.exp * 1000 < Date.now())) v = null;
+    if (!kowareta && kita) {
+      var c = null;
+      if (t) {
+        c = claims(t);
+        if (c && c.sub) v = { t: t, s: c.sub, m: String(c.email || "") };
+      } else {
+        v = kept(LINK_KEY);
+        c = v && claims(v.t);
+        if (!c || !c.sub || c.sub !== v.s || (c.exp && c.exp * 1000 < Date.now())) v = null;
       }
     }
     LINK = v;
-    keepLink(v);
-    if (!v && (bad || mark || /(^|[#&?])type=recovery(&|$)/.test(h))) why = EXPIRED;
+    keep(LINK_KEY, v);
+    AFTER = kept(AFTER_KEY);
+    if (v) setAfter(null);
+    else if (kowareta || kita) setAfter({ t: EXPIRED, m: "" });
+    if (kowareta || kita) cleanUrl(!!v);
   }
-  readLink();
   function isRecovery() {
     return !!LINK;
   }
   function dropLink() {
     LINK = null;
-    keepLink(null);
+    keep(LINK_KEY, null);
     cleanUrl();
   }
-  // 決め終わったら目印を消す（読み直しで また再設定画面が出るのを防ぐ）
-  function cleanUrl() {
+  // URL から # と 断りの字と 目印を消す。mark＝目印だけ残す（決め直しの札が続く間）
+  function cleanUrl(mark) {
     try {
-      if (!history || !history.replaceState) return;
       var q = String(location.search || "")
-        .replace(RESET_MARK, "")
-        .replace(/[?&]+$/, "");
-      if (q === "?") q = "";
-      history.replaceState(null, "", location.pathname + q);
+        .slice(1)
+        .split("&")
+        .filter(function (x) {
+          return x && x !== RESET_MARK && !/^error(_code|_description)?=/.test(x);
+        });
+      if (mark === true) q.unshift(RESET_MARK);
+      history.replaceState(null, "", location.pathname + (q.length ? "?" + q.join("&") : ""));
     } catch (e) {
       /* 消せなくても 動きは止めない */
     }
   }
+  // createClient より前＝部品に # を読ませない（リンクの人をログインさせない）
+  readLink();
 
   function mount(opt) {
     var o = opt || {};
@@ -307,13 +338,31 @@
         '<div class="login-card" id="loginReset">' +
         markHTML() +
         '<div class="login-title">新しいパスワードを決める</div>' +
-        '<div class="login-sub">6文字以上</div>' +
+        '<div class="login-sub">' +
+        esc(LINK.m) +
+        "<br>6文字以上</div>" +
         '<input class="login-inp" id="loginNew" type="password" ' +
         'autocomplete="new-password" placeholder="新しいパスワード">' +
         '<div class="login-err" id="loginResetErr"></div>' +
         '<button class="login-btn login-btn-main" type="button" id="btnSetPass">これにする</button>' +
-        '<button class="login-btn login-btn-sub" type="button" id="btnResetBack">ログイン画面へ戻る</button>' +
+        '<button class="login-btn login-btn-sub" type="button" id="btnResetBack">やめる</button>' +
         "</div>"
+      );
+    }
+    // 言うことを言って 釦1つで開き直す札（だれの画面へ行くかは 開き直した後の boot が決める）
+    function noticeHTML(title, sub, btn) {
+      return (
+        '<div class="login-card" id="loginNotice">' +
+        markHTML() +
+        '<div class="login-title">' +
+        esc(title) +
+        "</div>" +
+        '<div class="login-sub">' +
+        esc(sub) +
+        "</div>" +
+        '<button class="login-btn login-btn-main" type="button" id="btnNotice">' +
+        esc(btn) +
+        "</button></div>"
       );
     }
 
@@ -370,16 +419,49 @@
       hide();
       if (o.onLogin) o.onLogin(user);
     }
-    function show() {
+    function open() {
       ov.classList.add("open");
-      if (why) {
-        err(why);
-        why = "";
+    }
+    /* ログインの札を出した時に この端末に入っていた人（id・居なければ null）。
+       送る直前に見直し、待つ間に 別の画面で違う人が入っていたら 入れずに知らせる
+       （入れると その人が押し出され、打ちかけが消える）。
+       今入っている人のメールが 打ったメールと同じ＝本人の入り直し＝そのまま入れる */
+    var mita = dare();
+    function dare() {
+      var h = stored(sb);
+      return h ? h.s : null;
+    }
+    function betsu(email) {
+      var h = stored(sb);
+      if (!h || h.s === mita) return false;
+      if (h.m && h.m === mailKata(email)) return false;
+      showNotice("別の画面で違う人が入っています", "", "開き直す");
+      return true;
+    }
+    function show() {
+      /* リンクの札の後に、端末にログインが残っているのに だれか確かめられない＝「だれも居ない」と扱わない
+         （ログインの札を出すと 別の人が入って 使っていた人のログインを上書きする） */
+      if (AFTER && stored(sb)) {
+        showNotice(
+          "この端末に入っている人を確かめられませんでした",
+          "電波を確かめてください",
+          "開き直す"
+        );
+        return;
       }
+      if (AFTER) tsugeru();
+      if (!ov.classList.contains("open")) mita = dare(); // もう出ている札は 出した時の人のまま
+      open();
+    }
+    // ログインの札に 訳とメールを1回だけ書く
+    function tsugeru() {
+      err(AFTER.t);
+      if ($("loginEmail") && !$("loginEmail").value) $("loginEmail").value = AFTER.m;
+      setAfter(null);
     }
     function hide() {
       ov.classList.remove("open");
-      why = "";
+      setAfter(null); // 入った人が分かった
     }
 
     async function login() {
@@ -389,6 +471,7 @@
         err("メールとパスワードを入れてください");
         return;
       }
+      if (betsu(email)) return;
       err("");
       busy(true);
       var r = await sb.auth.signInWithPassword({ email: email, password: pass });
@@ -407,6 +490,7 @@
         err("メールと、6文字以上のパスワードを入れてください");
         return;
       }
+      if (betsu(email)) return;
       err("");
       busy(true);
       var r = await sb.auth.signUp({ email: email, password: pass });
@@ -421,6 +505,7 @@
         ok(r.data.user);
         return;
       }
+      if (betsu(email)) return;
       var li = await sb.auth.signInWithPassword({ email: email, password: pass });
       busy(false);
       if (li.error) {
@@ -502,35 +587,11 @@
         var msg = b.msg || b.message || b.error_description || "";
         var same = b.error_code === "same_password" || /should be different/i.test(msg);
         if (r.st === 200 || (same && lostPw === pw)) {
-          dropLink();
-          var user = null;
-          try {
-            // 部品は 鍵の更新が詰まると返らない。もう変わっているので 5秒で区切り 居ない扱いで言う
-            var g = await Promise.race([
-              sb.auth.getSession(),
-              new Promise(function (go) {
-                setTimeout(function () {
-                  go(null);
-                }, 5000);
-              }),
-            ]);
-            user = (g && g.data && g.data.session && g.data.session.user) || null;
-          } catch (e) {
-            user = null;
-          }
-          if (user && user.id === link.s) {
-            ok(user); // 決め終わった時点で もう入れている＝ログイン画面に戻さない
-          } else if (user) {
-            location.reload(); // 今は別の人が入っている＝その人の画面へ
-          } else {
-            showLoginForm();
-            show();
-            err("パスワードを変えました。新しいパスワードで入ってください");
-          }
+          owari("パスワードを変えました", link, true);
           return;
         }
         if (r.st === 401 || r.st === 403) {
-          expired(true);
+          owari(EXPIRED, link, false);
           return;
         }
         if (!r.st || r.st === 429 || r.st >= 500) {
@@ -560,7 +621,8 @@
       $("btnSetPass").onclick = setNewPass;
       $("btnResetBack").onclick = function () {
         dropLink();
-        showLoginForm();
+        setAfter({ t: "", m: "" });
+        location.reload(); // 使っていた人が居れば その人の画面へ・居なければログインの札
       };
       $("loginNew").onkeydown = function (ev) {
         if (ev.key === "Enter") setNewPass();
@@ -577,39 +639,44 @@
     function showResetForm() {
       ov.innerHTML = resetHTML();
       bindReset();
-      show();
+      open();
     }
-    // 使えないリンク（鍵が無い）＝ログインの札を出して 訳を言う。出すかは boot が鍵の有無で決める
-    // リンクの券を持っている間は 使えないと決めない（電波で鍵が作れなかっただけ）＝決め直しの札のまま
-    function expired(dead) {
-      if (LINK && dead !== true) {
-        if (!$("loginNew")) showResetForm();
-        show();
+    function showNotice(title, sub, btn) {
+      ov.innerHTML = noticeHTML(title, sub, btn);
+      $("btnNotice").onclick = function () {
+        location.reload();
+      };
+      open();
+    }
+    /* 決め直しの札の終わり。端末にログインが残っていれば 知らせだけ（ログインの札は出さない）。
+       変えた本人のログインなら ログインの札＝倉庫が 変えた人の前のログインを切るので 入り直す */
+    function owari(t, link, kawatta) {
+      dropLink();
+      setAfter({ t: kawatta ? t + "。新しいパスワードで入ってください" : t, m: link.m });
+      var h = stored(sb);
+      if (h && !(kawatta && h.s === link.s)) {
+        showNotice(t, link.m, "とじる");
         return;
       }
-      dropLink();
-      why = "";
       showLoginForm();
+      mita = h ? h.s : null;
+      tsugeru();
+      open();
+    }
+    // 前の版の html が呼ぶ口：券を持っていれば決め直しの札のまま・無ければ訳を言う
+    function expired() {
+      if (LINK) {
+        open();
+        return;
+      }
+      cleanUrl();
+      showLoginForm();
+      if (!AFTER) setAfter({ t: EXPIRED, m: "" });
       show();
-      err(EXPIRED);
     }
 
-    if (isRecovery()) showResetForm();
-    else {
-      showLoginForm();
-      if (why) cleanUrl(); // 部品が # を読み終えた後に消す
-    }
-    /* ★Supabase 側からの合図でも受ける★＝目印が消えても行き止まりにしない */
-    try {
-      if (sb && sb.auth && sb.auth.onAuthStateChange) {
-        sb.auth.onAuthStateChange(function (ev) {
-          // 合図は 全部のタブに来る＝リンクを開いたタブだけが受ける。出ている札は描き直さない（打った字が消える）
-          if (ev === "PASSWORD_RECOVERY" && LINK && !$("loginNew")) showResetForm();
-        });
-      }
-    } catch (e) {
-      /* 合図が無い版でも 目印で拾えるので止めない */
-    }
+    if (LINK) showResetForm();
+    else showLoginForm();
 
     return {
       show: show,

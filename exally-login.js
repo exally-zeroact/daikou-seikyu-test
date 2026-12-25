@@ -505,7 +505,15 @@
           dropLink();
           var user = null;
           try {
-            var g = await sb.auth.getSession();
+            // 部品は 鍵の更新が詰まると返らない。もう変わっているので 5秒で区切り 居ない扱いで言う
+            var g = await Promise.race([
+              sb.auth.getSession(),
+              new Promise(function (go) {
+                setTimeout(function () {
+                  go(null);
+                }, 5000);
+              }),
+            ]);
             user = (g && g.data && g.data.session && g.data.session.user) || null;
           } catch (e) {
             user = null;

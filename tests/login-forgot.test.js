@@ -365,6 +365,27 @@ describe("★N6 使えない リンク・戻る道・人が 分からない時�
     expect($("loginErr").textContent).toContain("パスワードを変えました");
   });
 
+  it("変えた後に 控えの確かめが返らない＝5秒で区切り 変えた事を言う（固まらない）", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const sb = makeSb({});
+      const puts = okuri(sb, 200, {}, null);
+      sb.auth.getSession = () => new Promise(() => {}); // 永遠に返らない
+      const p = kimeru(sb, puts);
+      await vi.advanceTimersByTimeAsync(20);
+      const r = await p;
+      expect($("btnSetPass").disabled, "まだ待っている").toBe(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(r.puts.length).toBe(1);
+      expect(r.hito).toBe("まだ");
+      expect($("btnSetPass"), "★札が固まったまま★").toBeNull();
+      expect($("loginErr").textContent).toContain("パスワードを変えました");
+      expect($("btnLogin").disabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("倉庫が 券を 断った（403）＝入れない・訳の 字・送るのは 1回", async () => {
     const sb = makeSb({});
     const r = await kimeru(sb, okuri(sb, 403, { msg: "invalid JWT" }, { id: "hito-b" }));

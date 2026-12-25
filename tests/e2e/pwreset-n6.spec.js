@@ -1,9 +1,10 @@
 import { test, expect } from "@playwright/test";
+import { HITO, recoveryUrl, ukePut } from "./pwreset-link.js";
 
 // ★N6 2026-12-13 パスワード再設定のリンクで 行き止まりに しない★（定め daikome_n6_pwreset_sadame v2）
 //   前は リンクが 先に 鍵を 作る＝boot が そのまま 入れて 再設定の 窓が 開いた 直後に 閉じた。
 //   使用済みの リンクは 再設定の 札が 出て「これにする」が 失敗し 戻る 道が 無かった。
-//   決めるのは 鍵の 有無（URL の 字では ない）。
+//   ★PWRESET-HITO 2026-12-25★ 札を 出すのは リンクの 券が 在る 時だけ・変えるのは 必ず リンクの 人（今 入っている 人では ない）。
 //   わざと壊す：boot の「正しい リンク＋鍵あり＝窓だけ」を 外す ⇒ ① が 赤／「断られた＋鍵あり＝印を 消して 入る」を 外す ⇒ ③ が 赤。
 
 const URL0 = "/daikou-seikyu.html";
@@ -29,7 +30,8 @@ const haitta = (page) => expect(page.locator("#acctLine")).toContainText("ログ
 test("① 正しい リンク＋鍵あり＝再設定の 窓が 残り、決めると 入れて URL も 消える", async ({
   page,
 }) => {
-  const errors = await hiraku(page, URL0 + "?pwreset=1", { kagi: true });
+  const puts = await ukePut(page);
+  const errors = await hiraku(page, URL0 + recoveryUrl(), { kagi: true });
   // 0.5・1.5・3秒（足した 時間）で 見る＝後から 閉じる 道も 拾う
   for (const [ms, matsu] of [
     [500, 500],
@@ -48,12 +50,37 @@ test("① 正しい リンク＋鍵あり＝再設定の 窓が 残り、決め�
   await expect(page.locator("#loginOv")).not.toHaveClass(/open/);
   await haitta(page);
   expect(page.url()).not.toContain("pwreset");
-  expect(await page.evaluate(() => window.__FAKE_PW_SET__)).toBe(1);
+  expect(page.url()).not.toContain("access_token");
+  expect(puts).toEqual([{ sub: HITO, password: "atarashii99" }]);
   // 読み直しで 切れる 物を 拾わない よう、読み直す 前に 見る
   expect(errors).toEqual([]);
   await page.reload({ waitUntil: "load" });
   await haitta(page);
   await expect(page.locator("#loginOv")).not.toHaveClass(/open/);
+});
+
+test("①b 別の 人の リンク＝変わるのは リンクの 人だけ・今の 人の 画面へ 戻る", async ({ page }) => {
+  const puts = await ukePut(page);
+  const errors = await hiraku(page, URL0 + recoveryUrl("u_betsunohito"), { kagi: true });
+  await page.locator("#loginNew").fill("atarashii99");
+  await page.locator("#btnSetPass").click();
+  await haitta(page);
+  await expect(page.locator("#loginOv")).not.toHaveClass(/open/);
+  expect(page.url()).not.toContain("pwreset");
+  expect(puts).toEqual([{ sub: "u_betsunohito", password: "atarashii99" }]);
+  // 今 入っている 人の パスワードは 倉庫で 変わって いない（読み直しの 後でも 残る 所で 見る）
+  const kura = await page.evaluate(() => Object.values(localStorage).join("\n"));
+  expect(kura).toContain("test1234");
+  expect(kura).not.toContain("atarashii99");
+  expect(errors).toEqual([]);
+});
+
+test("①c 目印だけ＋鍵あり＝再設定の 札を 出さず 普通に 入る", async ({ page }) => {
+  const errors = await hiraku(page, URL0 + "?pwreset=1", { kagi: true });
+  await haitta(page);
+  await expect(page.locator("#loginOv")).not.toHaveClass(/open/);
+  expect(page.url()).not.toContain("pwreset");
+  expect(errors).toEqual([]);
 });
 
 test("② ふつうに 開く＋鍵あり＝そのまま 入る（窓は 出ない）", async ({ page }) => {
@@ -94,7 +121,7 @@ for (const [na, path] of [
 }
 
 test("⑤ 再設定の 札の［ログイン画面へ戻る］＝ログインの 札へ 戻れる", async ({ page }) => {
-  await hiraku(page, URL0 + "?pwreset=1", { kagi: true });
+  await hiraku(page, URL0 + recoveryUrl(), { kagi: true });
   await expect(page.locator("#btnResetBack")).toBeVisible();
   // 釦の 間（くっつけない・押す所44pxも 重ねない）
   const a = await page.locator("#btnSetPass").boundingBox();

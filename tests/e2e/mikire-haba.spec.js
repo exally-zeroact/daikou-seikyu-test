@@ -1,5 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { STOPS, boot } from "./stops.js";
+import { recoveryUrl } from "./pwreset-link.js";
 
 // ============================================================
 // ★見切れの網（MIKIRE）★ 2026-12-08
@@ -107,12 +108,12 @@ export function sokuru(allow) {
 }
 
 // ★パスワードを決め直す画面（メールから戻った人）★＝stops.js に無い所なので ここで足す
-//   ★N6 2026-12-13★ 再設定の札は「印＋鍵あり」の時だけ出る（鍵なし＝ログインの札で訳を言う）＝
-//   入ったまま ?pwreset=1 で 読み直す。閉じる時は 目印を消して 読み直す（鍵は 残る＝そのまま 入る）
+//   ★PWRESET-HITO 2026-12-25★ 再設定の札は「リンクの券」が在る時だけ出る（目印だけでは出ない）＝
+//   入ったまま 本物の形のリンクで 読み直す。閉じる時は 目印を消して 読み直す（鍵は 残る＝そのまま 入る）
 const RESET = {
   name: "パスワード決め直し",
   open: async (p) => {
-    await p.evaluate(() => history.replaceState(null, "", location.pathname + "?pwreset=1"));
+    await p.evaluate((u) => history.replaceState(null, "", location.pathname + u), recoveryUrl());
     await p.reload({ waitUntil: "load" });
     await p.waitForSelector("#loginReset", { state: "visible", timeout: 30000 });
     await p.waitForTimeout(400);

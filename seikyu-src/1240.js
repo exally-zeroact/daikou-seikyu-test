@@ -206,14 +206,27 @@
         // ★500件ずつ分割（1回のinsert返りもmax_rows上限に掛かる＝1000超でid対応が崩れ、以後その行が更新/削除できなくなるのを防ぐ）
         var payload = recs.map(meisaiToDb);
         var insData = [];
+        // ★知らせるだけ★（B6）倉庫に 書けた 行の うち ダイコメに つながる 行（駐車場代も）。途中で 止まった 時も 書けた 分は 訊く
+        var shiraseTasu = function (matsu) {
+          var ids = insData
+            .filter(function (x, i) {
+              return x.id && _dkTsunagari(recs[i]);
+            })
+            .map(function (x) {
+              return x.id;
+            });
+          if (ids.length) _seikyuShiraseAto(matsu, ids);
+        };
         for (var bi = 0; bi < payload.length; bi += 500) {
           var chunk = payload.slice(bi, bi + 500);
           var ins = await SB.from("meisai").insert(chunk).select("id, created_at");
           if (ins.error) {
+            shiraseTasu(null);
             cloudErr("明細追加", ins.error);
             return;
           }
           if ((ins.data || []).length !== chunk.length) {
+            shiraseTasu(null);
             cloudErr("明細追加", {
               message:
                 "一部しか保存できませんでした（" +
@@ -250,13 +263,15 @@
         var teRecs = recs.filter(function (x) {
           return x.id && _teGyouKa(x);
         });
+        var teMatsu = null;
         if (teRecs.length)
-          _teGyouHazusu(
+          teMatsu = _teGyouHazusu(
             teRecs.map(function (x) {
               return x.id;
             }),
             [],
             teRecs.map(_teKagi)
           );
+        shiraseTasu(teMatsu);
       }
 

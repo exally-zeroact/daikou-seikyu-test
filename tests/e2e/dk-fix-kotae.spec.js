@@ -151,38 +151,25 @@ for (const n of [1, 2]) {
   );
 }
 
-// ── (3) 入力の 画面の 請求書の 額を 外した 時も 知らせる 2026-11-15 件⑧（司さん：請求書アプリにも 出す・0＝なしも 外して 字で 分ける）──
-for (const [na, body, aru, nai] of [
+// ── (3) 入力の 画面の 請求書の 額を 外した 時も 知らせる 2026-11-15 件⑧ → 2027-01-02 B6（字と 置き場を 1つに）──
+//   請求書の 帯は 行に 結ばない・売上の 帯とは 別（両方 残る）
+for (const [na, body, ji] of [
   [
     "請求書だけ（2件・0 無し）",
     { seikyu_hazushita: 2, seikyu_zero_hazushita: 0 },
-    ["入力の 画面で 打っていた 請求書の 額を、この 直しで 外しました（2件）", "現金が 変わります"],
-    ["請求書なし（0）", "給料の 画面で 直していた 売上"],
+    ["請求書を外しました（2件）"],
   ],
   [
     "請求書（3件・うち 0 が 1件）",
     { seikyu_hazushita: 3, seikyu_zero_hazushita: 1 },
-    ["外しました（3件・うち 請求書なし（0）と 打っていた 1件）"],
-    ["給料の 画面で 直していた 売上"],
-  ],
-  [
-    "全部 0（2件・うち 2件）",
-    { seikyu_hazushita: 2, seikyu_zero_hazushita: 2 },
-    ["外しました（2件・うち 請求書なし（0）と 打っていた 2件）"],
-    [],
+    ["請求書を外しました（3件・うち0円 1件）"],
   ],
   [
     "売上と 請求書の 両方",
     { uriage_hazushita: 1, seikyu_hazushita: 1, seikyu_zero_hazushita: 0 },
-    ["売上を、この 直しで 外しました（1件）", "請求書の 額を、この 直しで 外しました（1件）"],
-    ["請求書なし（0）"],
+    ["売上を、この 直しで 外しました（1件）", "請求書を外しました（1件）"],
   ],
-  [
-    "古い 関数（うちの 数が 無い）",
-    { seikyu_hazushita: 1 },
-    ["請求書の 額を、この 直しで 外しました（1件）"],
-    ["請求書なし（0）"],
-  ],
+  ["古い 関数（うちの 数が 無い）", { seikyu_hazushita: 1 }, ["請求書を外しました（1件）"]],
 ]) {
   test("入力の 請求書の 額を 外した：" + na + "＝帯に 残す・送り直しは 無い", async ({ page }) => {
     await hiraku(page, [
@@ -192,19 +179,63 @@ for (const [na, body, aru, nai] of [
       },
     ]);
     await kingakuNaosu(page, 2300);
-    await expect(obi(page)).toHaveCount(1);
-    await expect(obi(page)).toHaveClass(/dkfix-shirase/);
-    for (const x of aru) await expect(obi(page)).toContainText(x);
-    for (const x of nai) await expect(obi(page)).not.toContainText(x);
-    await expect(obi(page)).not.toContainText("揃っていません");
-    await expect(obi(page).locator("[data-dkfix-okuru]")).toHaveCount(0);
-    // 読み込み直しても 残る（黙って 消えない）
+    const miru = async () => {
+      await expect(obi(page)).toHaveCount(ji.length);
+      for (let i = 0; i < ji.length; i++) {
+        await expect(obi(page).nth(i)).toHaveClass(/dkfix-shirase/);
+        await expect(obi(page).nth(i)).toContainText(ji[i]);
+      }
+      await expect(obi(page).locator("button:not(.dkfix-x)")).toHaveCount(0);
+    };
+    await miru();
+    // 読み込み直しても 残る（黙って 消えない）・[×] で 消える
     await page.reload({ waitUntil: "load" });
     await page.waitForTimeout(1500);
     await nav(page, "list");
-    await expect(obi(page)).toContainText("請求書の 額を、この 直しで 外しました");
+    await miru();
+    await obi(page).last().locator(".dkfix-x").click();
+    await expect(obi(page)).toHaveCount(ji.length - 1);
+    await page.reload({ waitUntil: "load" });
+    await page.waitForTimeout(1500);
+    await nav(page, "list");
+    await expect(obi(page)).toHaveCount(ji.length - 1);
   });
 }
+
+// ── (4) 知らせるだけの 口 dk_seikyu_shirase（B6）：押して 確かめる 所だけ（中身の 全行は tests/seikyu-shirase.test.js）──
+test("知らせの 口が 転んだ ⇒ 保存は 残る・［もう一度 確かめる］で 件数の 帯に 替わる", async ({
+  page,
+}) => {
+  await hiraku(page, [{ status: 200, body: { ok: true, updated: 1, uriage_hazushita: 0 } }]);
+  await page.evaluate(() => {
+    window.__SHIRASE__ = [];
+    window.__FAKE_SHIRASE__ = (a) => {
+      window.__SHIRASE__.push(a.p_ids);
+      return window.__SHIRASE__.length === 1
+        ? { data: { ok: false, reason: "error" }, error: null }
+        : { data: { ok: true, n: 1, n0: 1 }, error: null };
+    };
+  });
+  await kingakuNaosu(page, 2300);
+  await expect(obi(page)).toHaveCount(1);
+  await expect(obi(page)).toContainText("請求書の額が変わったか確かめられませんでした");
+  expect(await page.evaluate(() => DB.find((x) => x.id === "m0").金額)).toBe(2300);
+  await obi(page).getByRole("button", { name: "もう一度 確かめる" }).click();
+  await expect(obi(page)).toHaveCount(1);
+  await expect(obi(page)).toContainText("請求書を外しました（1件・うち0円 1件）");
+  expect(await page.evaluate(() => window.__SHIRASE__)).toEqual([["m0"], ["m0"]]);
+});
+
+test("倉庫に 知らせの 口が まだ 無い ⇒ 保存も 消すも 通る", async ({ page }) => {
+  await hiraku(page, [{ status: 200, body: { ok: true, updated: 1, uriage_hazushita: 0 } }]);
+  await page.evaluate(() => (window.__FAKE_SHIRASE__ = "nashi"));
+  await kingakuNaosu(page, 2400);
+  await expect(obi(page)).toContainText("確かめられませんでした");
+  expect(await page.evaluate(() => DB.find((x) => x.id === "m0").金額)).toBe(2400);
+  await page.evaluate(() => deleteRow("m0"));
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => DB.some((x) => x.id === "m0"))).toBe(false);
+});
 
 test("請求書の 額を 外していない（seikyu_hazushita=0）＝知らせない", async ({ page }) => {
   await hiraku(page, [

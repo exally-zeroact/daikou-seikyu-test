@@ -1,3 +1,136 @@
+      // 倉庫の 生の 行（extra）から 前の 車×日（p_mae）を 取る＝手元の 一覧の 値は 使わない（v5.1 X2）
+      function _teKuraMae(kura) {
+        var ex = kura && kura.extra && typeof kura.extra === "object" ? kura.extra : {};
+        if (ex.dk_source || ex.dk_ref) return null;
+        if (_teChushaJi(kura.destination)) return null; // 前が 駐車場代＝前の 車×日の 請求書の 額に 入っていなかった（6番）
+        var car = String(ex.dk_car == null ? "" : ex.dk_car).trim();
+        var date = String(kura.date || "").slice(0, 10);
+        if (!car || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+        return { car: car, date: date };
+      }
+      function _teGyouNa(kagi) {
+        var mita = {};
+        return kagi
+          .filter(function (k) {
+            if (!k || !k.car) return false;
+            var s = k.car + "|" + k.date;
+            if (mita[s]) return false;
+            mita[s] = true;
+            return true;
+          })
+          .map(function (k) {
+            return k.car + " " + (k.date ? mdShort(k.date) : "");
+          })
+          .join("・");
+      }
+      var _teGyouBan = 0;
+      async function _teGyouHazusu(ids, mae, kagi) {
+        var na = _teGyouNa((kagi || []).concat(mae || []));
+        var yobi = "te:" + Date.now() + ":" + (_teGyouBan += 1); // 呼び 1回に 帯 1本
+        return _teGyouKotae(
+          yobi,
+          na,
+          await _dkRpc("dk_te_gyou_hazusu", { p_ids: ids, p_mae: mae || [] })
+        );
+      }
+      // ダイコメの 倉庫の 口を 1回 呼び、結果を {kind, j, err} で 返す（投げない）
+      async function _dkRpc(name, args) {
+        try {
+          if (!SB || typeof SB.rpc !== "function") return { kind: "buhin" };
+          var ses = await SB.auth.getSession(); // 鍵は 毎回 取り直す
+          var tok = ses && ses.data && ses.data.session && ses.data.session.access_token;
+          if (!tok || !kagiMon(tok)) {
+            if (!tok && LOGGED_IN_ID) kagiKireta();
+            return { kind: "login" };
+          }
+          var ctl = typeof AbortController === "function" ? new AbortController() : null;
+          var q = SB.rpc(name, args);
+          if (ctl && q && typeof q.abortSignal === "function") q = q.abortSignal(ctl.signal);
+          var tm;
+          var r = await Promise.race([
+            Promise.resolve(q),
+            new Promise(function (res) {
+              tm = setTimeout(function () {
+                if (ctl) ctl.abort();
+                res({ _matta: true });
+              }, TE_GYOU_MATSU_MS);
+            }),
+          ]);
+          clearTimeout(tm);
+          if (!r || r._matta) return { kind: "todoku" };
+          if (r.error) return { kind: "todoku", err: r.error.message };
+          return { kind: "henji", j: r.data };
+        } catch (e) {
+          return { kind: "todoku", err: e && e.message };
+        }
+      }
+      // ★受け口★ 成功は j.ok===true の 時だけ（知らない 形は 全部 失敗の 側）
+      function _teGyouYomu(k) {
+        var KAKUNIN =
+          "この 車・日に 事務所が 請求書の 額を 打っていたら、ダイコメの「入力」で 請求書の 欄を 確かめてください。";
+        var HAZUSENU = "事務所が 入力の 画面で 打っていた 請求書の 額を 外せませんでした";
+        if (k.kind === "buhin")
+          return {
+            dame: true,
+            ji:
+              HAZUSENU + "（画面の 部品が 読めません）。画面を 読み込み直してください。" + KAKUNIN,
+          };
+        if (k.kind === "login")
+          return {
+            dame: true,
+            ji: HAZUSENU + "（ログインが 切れていました）。ログインし直してください。" + KAKUNIN,
+          };
+        if (k.kind === "todoku")
+          return {
+            dame: true,
+            ji:
+              "事務所に 届いたか 分かりません（通信が 切れたか 返事が 来ませんでした）。" + KAKUNIN,
+          };
+        var j = k.j && typeof k.j === "object" ? k.j : null;
+        var r = j && typeof j.reason === "string" ? j.reason : "";
+        var n = Number(j && j.n) || 0;
+        var n0 = Number(j && j.n0) || 0;
+        if (j && j.ok === true) return { dame: false, n: n, n0: n0 };
+        if (r === "old_name")
+          return {
+            dame: true,
+            n: n,
+            n0: n0,
+            ji: "車の名前が変わっています。請求書アプリを開き直して車を選び直してください",
+          };
+        if (r === "off")
+          return { dame: true, ji: HAZUSENU + "（ダイコメの 会社が 止まっています）。" + KAKUNIN };
+        if (r === "no_company" || r === "no_user")
+          return { dame: true, ji: HAZUSENU + "（ダイコメの 会社が 見つかりません）。" + KAKUNIN };
+        if (r === "error")
+          return {
+            dame: true,
+            ji: HAZUSENU + "（事務所で 失敗しました・何も 変わっていません）。" + KAKUNIN,
+          };
+        return { dame: true, ji: "事務所から 分からない 返事が 来ました。" + KAKUNIN };
+      }
+      function _teGyouKotae(yobi, na, k) {
+        var y = _teGyouYomu(k);
+        // 外した 時は 知らせる（11-15 司さん：黙って 現金を 変えない・0円は 字で 分ける）＝1つの 入れ物へ（B6）
+        _shiraseTasu(y.n, y.n0);
+        if (!y.dame) return y;
+        var m = _dkFixKiroku();
+        m[yobi] = {
+          shirase: false,
+          ji: y.ji,
+          na: na,
+          at: new Date().toISOString(),
+        };
+        _dkFixKaku(m);
+        _dkFixObi();
+        if (window.console && console.warn)
+          console.warn("[dk_te_gyou_hazusu]", na, k && k.kind, k && k.j && k.j.reason, k && k.err);
+        return y;
+      }
+
+      /* ===================================================================
+      会社マスタ（チェック / ドラッグ / 幅）
+      =================================================================== */
       function renderMaster() {
         refreshCompanySelects();
         var box = document.getElementById("masterBody");
@@ -183,188 +316,4 @@
             true
           );
         });
-      }
-      function masterCardHTML(co) {
-        var m = MASTER[co];
-        return (
-          '<div class="master-co">' +
-          '<div class="swipe-action"><button class="swipe-del" onclick="deleteCompany(\'' +
-          esc(co) +
-          "')\">削除</button></div>" +
-          '<div class="swipe-content">' +
-          '<div class="master-co-hd" onclick="toggleMasterBody(this)">' +
-          '<span class="master-co-name">' +
-          esc(co) +
-          "</span>" +
-          '<span class="master-co-cols">' +
-          esc(
-            m.items
-              .map(function (k) {
-                return MeisaiEngine.utils.labelOf(m, k);
-              })
-              .join(" / ")
-          ) +
-          "</span>" +
-          '<span class="master-co-caret">▾</span>' +
-          "</div>" +
-          '<div class="master-co-body" data-co="' +
-          esc(co) +
-          '">' +
-          masterBodyHTML(co) +
-          "</div>" +
-          "</div>" +
-          "</div>"
-        );
-      }
-      function masterBodyHTML(co) {
-        var m = MASTER[co];
-        // 使う項目チェック（候補＝DB列名そのもの）
-        var chips = FIELD_DEFS.map(function (f) {
-          var on = m.items.indexOf(f.key) >= 0;
-          return (
-            '<span class="chip' +
-            (on ? " on" : "") +
-            '" onclick="toggleItem(\'' +
-            esc(co) +
-            "','" +
-            f.key +
-            "')\">" +
-            (on ? "✓ " : "") +
-            esc(f.key) +
-            "</span>"
-          );
-        }).join("");
-        // 順番（ドラッグ）＋幅
-        var dnd = m.items
-          .map(function (k) {
-            return (
-              '<div class="dnd-item" draggable="true" data-key="' +
-              esc(k) +
-              '"' +
-              " ondragstart=\"dndStart(event,'" +
-              esc(co) +
-              '\')" ondragover="dndOver(event)" ondrop="dndDrop(event,\'' +
-              esc(co) +
-              '\')" ondragend="dndEnd(event)">' +
-              '<span class="dnd-grip">⠿</span>' +
-              dndNameHTML(co, k) +
-              "</div>"
-            );
-          })
-          .join("");
-        var noteG = (m.noteGroups || []).join("、");
-        return (
-          "" +
-          '<div class="card-label">会社名（編集）</div>' +
-          '<div style="display:flex;gap:8px;margin-bottom:6px;align-items:center;">' +
-          '<input class="finput" style="flex:1;" value="' +
-          esc(co) +
-          '" ' +
-          NOFILL +
-          " onkeydown=\"if(event.key==='Enter'){renameCompany('" +
-          esc(co) +
-          "',this.value);}\">" +
-          '<button class="btn btn-ghost btn-sm" style="flex:0 0 auto;width:auto;" onclick="renameCompany(\'' +
-          esc(co) +
-          "',this.previousElementSibling.value)\">名前を変更</button></div>" +
-          '<div class="card-label" style="margin-top:10px;">使う項目（タップで選択/削除）</div>' +
-          '<div class="chip-row">' +
-          chips +
-          "</div>" +
-          '<div class="addcustom"><input class="finput addcustom-inp" placeholder="項目名（例：台数）" ' +
-          NOFILL +
-          " onkeydown=\"if(event.key==='Enter'){addCustomItem('" +
-          esc(co) +
-          '\',this.value);}"><button class="btn btn-ghost btn-sm addcustom-btn" onclick="addCustomItem(\'' +
-          esc(co) +
-          "',this.previousElementSibling.value)\">＋追加</button></div>" +
-          '<div class="card-label" style="margin-top:10px;">順番（取っ手⠿を長押しで上下にドラッグ）</div>' +
-          '<div class="dnd-list" data-co="' +
-          esc(co) +
-          '">' +
-          dnd +
-          "</div>" +
-          '<div class="scr-sub" style="margin:2px 0 0;">この順番がそのまま請求書の列順になります。自由項目は✕で削除・列の幅は自動。</div>' +
-          '<button class="btn btn-ghost btn-sm" style="margin-top:8px;width:auto;" onclick="resetItemOrder(\'' +
-          esc(co) +
-          "')\">↩ 標準の順（日付/行き先/金額…）に戻す</button>" +
-          '<div class="frow" style="margin-top:8px;"><div class="flabel">リード文（{月}は対象月に置換）</div>' +
-          '<input class="finput" value="' +
-          esc(m.lead || "") +
-          '" onchange="setMasterField(\'' +
-          esc(co) +
-          "','lead',this.value)\"></div>" +
-          '<div class="frow"><div class="flabel">表ヘッダー名</div>' +
-          '<input class="finput" value="' +
-          esc(m.tableTitle || "運転業務委託料") +
-          '" onchange="setMasterField(\'' +
-          esc(co) +
-          "','tableTitle',this.value)\"></div>" +
-          '<label class="toggle-row"><input type="checkbox" ' +
-          (m.noteSummary ? "checked" : "") +
-          " onchange=\"setMasterField('" +
-          esc(co) +
-          "','noteSummary',this.checked)\"> 備考で集計ボックスを出す（例：役職別や名前別など）</label>" +
-          /* ★繰越（2026-08-12 司さん「繰り越しに関しては選べるようにしろや」）★
-                既定は切＝今までどおり。入れると 前回の残りを次の請求に乗せる。
-                前回繰越は ★今の明細と入金から自動★（手打ちにしない・2026-11-01 から 控えでなく 今の 明細）。 */
-          '<label class="toggle-row"><input type="checkbox" ' +
-          (m.carryover ? "checked" : "") +
-          " onchange=\"setMasterField('" +
-          esc(co) +
-          "','carryover',this.checked)\"> 繰越を使う（前回の残りを次の請求に乗せる）</label>" +
-          '<div style="font-size:10px;color:#555555;margin:2px 0 8px 26px;line-height:1.6;">' +
-          "前回ご請求額・ご入金額・繰越金額・今回ご請求額 が紙とExcelに出ます。入金は、払ってもらった請求書の月の行に記録してください。" +
-          "前回の請求が無い会社は「前回の請求はありません」と出ます（0円とは書きません）。</div>" +
-          /* ★入金の 消し込み★ 2026-11-03（司さん「CSV→候補→人が押す」・手数料は 会社ごとに 先方持ち／こちら持ち） */
-          '<div class="frow"><div class="flabel">振込名義（銀行の明細に出るカナ・読点区切りで複数）</div>' +
-          '<input class="finput" id="mFurikomiMeigi" ' +
-          NOFILL +
-          ' placeholder="ﾔﾏﾀﾞｹﾝｾﾂ" value="' +
-          esc((m.furikomiMeigi || []).join("、")) +
-          '" onchange="setFurikomiMeigi(\'' +
-          esc(co) +
-          "',this.value)\"></div>" +
-          '<div class="frow"><div class="flabel">振込手数料（先方が差し引いて払った時）</div>' +
-          '<div class="align-row align-tate">' +
-          '<button type="button" class="align-btn' +
-          (m.tesuryoFutan === "kochira" ? "" : " on") +
-          '" onclick="setMasterField(\'' +
-          esc(co) +
-          "','tesuryoFutan','')\">先方持ち（差は未入金で残る）</button>" +
-          '<button type="button" class="align-btn' +
-          (m.tesuryoFutan === "kochira" ? " on" : "") +
-          '" onclick="setMasterField(\'' +
-          esc(co) +
-          "','tesuryoFutan','kochira')\">こちら持ち（差を手数料として消す）</button>" +
-          "</div></div>" +
-          '<div style="font-size:10px;color:#555555;margin:-4px 0 8px;line-height:1.6;">' +
-          "取り決めが無ければ振込手数料は払う側（先方）の負担です（民法485条）。こちら持ちにすると、銀行の明細を読んだ時に 1〜1,100円の差を振込手数料（当方負担）として消します。</div>" +
-          /* ★内税/外税（値は前から在ったが 切り替える所が無かった＝到達しない分岐だった）★ */
-          '<div class="frow"><div class="flabel">消費税の扱い</div>' +
-          '<div class="align-row">' +
-          '<button type="button" class="align-btn' +
-          (m.taxMode === "外税" ? "" : " on") +
-          '" onclick="setMasterField(\'' +
-          esc(co) +
-          "','taxMode','内税')\">内税（金額は税込）</button>" +
-          '<button type="button" class="align-btn' +
-          (m.taxMode === "外税" ? " on" : "") +
-          '" onclick="setMasterField(\'' +
-          esc(co) +
-          "','taxMode','外税')\">外税（金額は税抜）</button>" +
-          "</div></div>" +
-          '<div class="frow" style="margin-top:6px;">' +
-          '<div class="flabel">集計の並び（読点区切り）</div>' +
-          '<input class="finput" placeholder="会長、社長、専務" value="' +
-          esc(noteG) +
-          '" onchange="setNoteGroups(\'' +
-          esc(co) +
-          "',this.value)\"></div>" +
-          companyTplHTML(co) +
-          '<div style="display:flex;gap:8px;margin-top:12px;">' +
-          '<button class="btn btn-danger btn-sm" style="flex:1;" onclick="deleteCompany(\'' +
-          esc(co) +
-          "')\">会社を削除</button></div>"
-        );
       }

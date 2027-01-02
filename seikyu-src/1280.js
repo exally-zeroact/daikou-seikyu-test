@@ -62,9 +62,9 @@
           var j = await res.json().catch(function () {
             return null;
           });
-          _dkFixKotae(ato, { kind: "henji", status: res.status, httpOk: res.ok, j: j });
+          return _dkFixKotae(ato, { kind: "henji", status: res.status, httpOk: res.ok, j: j });
         } catch (e) {
-          _dkFixKotae(ato, { kind: "todoku", err: e && e.message });
+          return _dkFixKotae(ato, { kind: "todoku", err: e && e.message });
         } finally {
           delete _dkFixOkuruChu[id];
           _dkFixObi(); // 送り中の 印を 外したので ボタンを 押せる 形に 描き直す
@@ -77,9 +77,15 @@
                 return x.id === id;
               })
             )
-              _dkFixOkuru(tsugi); // 最後に 直した 金額で もう 1回（関数は 倉庫の 今の 金額を 読む）
+              _dkFixOkuruSai(tsugi); // 最後に 直した 金額で もう 1回（関数は 倉庫の 今の 金額を 読む）
           }
         }
+      }
+      // ★保存の 外の 送り★（送り直し・［もう一度 事務所へ 送る］）：この 後に 知らせる 口を 呼ぶ 人が いない＝
+      //   金額は 直ったが 知らせを 取れなかった（shirase_ochi）時は ここで 訊く。保存の 道は 後の _seikyuShirase が 同じ 行で 訊く
+      async function _dkFixOkuruSai(ato) {
+        var y = await _dkFixOkuru(ato);
+        if (y && y.shiraseOchi) await _seikyuShirase([ato.id]);
       }
       // ★受け口★ 結果を 1つの 形に 読む。成功は res.ok かつ j.ok===true の 時だけ（知らない 形は 全部 揃っていない 側）
       function _dkFixYomu(k) {
@@ -121,9 +127,7 @@
               dame: false,
               seikou: true,
               hazushita: Number(j.uriage_hazushita) || 0,
-              // ★入力の 画面の 請求書の 額を 外した 数（うち 0＝請求書 なし）★ 2026-11-15 件⑧ 司さん「請求書アプリにも 出す・0 も 外して 字で 分ける」
-              seikyu: Number(j.seikyu_hazushita) || 0,
-              seikyuZero: Number(j.seikyu_zero_hazushita) || 0,
+              shiraseOchi: j.shirase_ochi === true, // 金額は 直った・請求書の 知らせだけ 取れなかった
             };
           if (r === "not_daikome" || r === "no_amount") return { dame: false }; // 戻す 先が 無い 行（何も 触らない）
           if (r === "no_shift" || r === "no_trip" || r === "bad_ref")
@@ -147,6 +151,7 @@
           return {
             dame: true,
             okuru: false,
+            hazushita: Number(j && j.uriage_hazushita) || 0,
             ji:
               "代行の 金額・業務の 合計・事務所の 売上は 事務所に 戻りましたが、事務所が 入力の 画面で 打っていた 請求書の 額を 外せませんでした" +
               "（入力の 画面の 請求書の 欄は 前の 額の ままで、運転手から 受け取る 現金が この 直しと 合いません）。" +
@@ -224,14 +229,24 @@
         } catch (e) {}
       }
       function _dkFixKotae(ato, k) {
+        // ★請求書の 知らせは 一番 先に 足す★（B6）行が もう 無い・次の 直しが 走っている・返事を 捨てる 道でも 残る
+        _shiraseTasu(k && k.j && k.j.seikyu_hazushita, k && k.j && k.j.seikyu_zero_hazushita);
         var y = _dkFixYomu(k);
         var m = _dkFixKiroku();
+        _dkFixUriageNokosu(m, ato.id); // 前の 返事の 売上の 知らせを 上書きで 消さない
         // ★返事が 来る 前に 行を 消していたら 帯を 書かない★ 2026-10-14（対立役：消した 行の 帯が 出直した）
         var aru = DB.some(function (x) {
           return x.id === ato.id;
         });
         if (!aru) {
           delete m[ato.id];
+          if (y.hazushita > 0)
+            m[_shiraseKagi()] = {
+              shirase: true,
+              ji: _dkFixUriageJi(y.hazushita),
+              na: _dkFixNa(ato),
+              at: new Date().toISOString(),
+            };
           _dkFixKaku(m);
           _dkFixObi();
           if (window.console && console.warn)
@@ -243,28 +258,11 @@
           // ★事務所が 給料の 画面で 直していた 売上を この 直しで 外した 時は 知らせる★ 2026-10-14（指示役）
           //   外す 事 その物は 司さんの 決め（後から 直した 方が 勝つ）の 通り＝変えない。知らせる だけ。
           //   件数は dk-fix-fare の 返事（uriage_hazushita）の まま
-          //   ★入力の 画面の 請求書の 額を 外した 時も 知らせる★ 2026-11-15 件⑧（司さん：黙って 現金を 変えない・0＝なしは 字で 分ける）
-          var shiraseJi = [];
+          //   入力の 画面の 請求書の 額を 外した 知らせは 行に 結ばない（_shiraseTasu・2027-01-02 B6）
           if (y.hazushita > 0)
-            shiraseJi.push(
-              "事務所が 給料の 画面で 直していた 売上を、この 直しで 外しました（" +
-                y.hazushita +
-                "件）。事務所の 売上は この 直しを 入れた 合計に なりました。"
-            );
-          if (y.seikyu > 0)
-            shiraseJi.push(
-              "事務所が 入力の 画面で 打っていた 請求書の 額を、この 直しで 外しました（" +
-                y.seikyu +
-                "件" +
-                (y.seikyuZero > 0
-                  ? "・うち 請求書なし（0）と 打っていた " + y.seikyuZero + "件"
-                  : "") +
-                "）。入力の 画面の 請求書の 欄は この 直しの 額に なり、運転手から 受け取る 現金が 変わります。"
-            );
-          if (shiraseJi.length)
             m[ato.id] = {
               shirase: true,
-              ji: shiraseJi.join(""),
+              ji: _dkFixUriageJi(y.hazushita),
               na: _dkFixNa(ato),
               at: new Date().toISOString(),
             };
@@ -279,6 +277,7 @@
           na: _dkFixNa(ato),
           at: new Date().toISOString(),
         };
+        if (y.hazushita > 0) m[ato.id].uriageJi = _dkFixUriageJi(y.hazushita); // 上書きの 時に 残す 字
         _dkFixKaku(m);
         _dkFixObi();
         if (window.console && console.warn)

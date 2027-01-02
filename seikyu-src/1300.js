@@ -1,3 +1,16 @@
+      function _dkFixUriageJi(n) {
+        return (
+          "事務所が 給料の 画面で 直していた 売上を、この 直しで 外しました（" +
+          n +
+          "件）。事務所の 売上は この 直しを 入れた 合計に なりました。"
+        );
+      }
+      // 行に 結んだ 売上の 知らせを、行が 消える・次の 返事で 上書きする 前に 行に 結ばない 鍵へ 移す（B6）
+      function _dkFixUriageNokosu(m, id) {
+        var x = m[id];
+        var ji = x && (x.shirase ? x.ji : x.uriageJi);
+        if (ji) m[_shiraseKagi()] = { shirase: true, ji: ji, na: x.na, at: x.at };
+      }
       function _dkFixNa(ato) {
         return [
           ato.日付 || "",
@@ -11,7 +24,9 @@
         var box = document.getElementById("dkFixObi");
         if (!box) return;
         var m = _dkFixKiroku();
-        var ids = Object.keys(m);
+        var ids = Object.keys(m).filter(function (id) {
+          return !(m[id] && (m[id].n || m[id].mi)); // 請求書の 知らせ＝下の _shiraseObi が 1つに まとめる
+        });
         box.innerHTML = ids
           .map(function (id) {
             var x = m[id] || {};
@@ -57,9 +72,122 @@
               return;
             }
             b.disabled = true;
-            _dkFixOkuru(r2);
+            _dkFixOkuruSai(r2);
           };
         });
+        _shiraseObi(box, m);
+      }
+      // ★請求書の 知らせ★ 2027-01-02 B6（紙 reports/daikome_kotoba_2027-01-01/sadame_b6_v10.md）
+      //   直しで 外れた 請求書の 額の 数を、3つの 口（dk-fix-fare・dk_te_gyou_hazusu・dk_seikyu_shirase）の 返りから
+      //   1つの 入れ物へ 足す。★行の id に 結ばない★＝行が 消えても・次の 直しが 走っても 残る。[×] まで 残る。
+      //   入れ物＝_dkFixKiroku の 鍵「shirase:通し」。{n,n0}＝外した 数・{mi:true,ids}＝確かめられなかった 行。
+      var _shiraseBan = 0;
+      function _shiraseKagi() {
+        return "shirase:" + Date.now() + ":" + (_shiraseBan += 1);
+      }
+      function _shiraseTasu(n, n0) {
+        n = Number(n) || 0;
+        if (!(n > 0)) return;
+        var m = _dkFixKiroku();
+        m[_shiraseKagi()] = { n: n, n0: Number(n0) || 0 };
+        _dkFixKaku(m);
+        _dkFixObi();
+      }
+      // 倉庫の 生の extra でも 手元の 行でも 同じ（ダイコメを 使わない 客の 行＝どちらも 無い＝呼ばない）
+      function _dkTsunagari(x) {
+        return !!(
+          x &&
+          (String(x.dk_ref == null ? "" : x.dk_ref).trim() ||
+            String(x.dk_car == null ? "" : x.dk_car).trim())
+        );
+      }
+      // 額を 消す 口（matsu）が 終わってから 1回 訊く。口が 転んでも 訊く
+      function _seikyuShiraseAto(matsu, ids) {
+        var yobu = function () {
+          return _seikyuShirase(ids);
+        };
+        return Promise.resolve(matsu).then(yobu, yobu);
+      }
+      // ★知らせるだけの 口★（額は 何も 消さない）。moto＝［もう一度 確かめる］の 時の 前の 鍵
+      async function _seikyuShirase(ids, moto) {
+        var k = await _dkRpc("dk_seikyu_shirase", { p_ids: ids });
+        var j = k.kind === "henji" && k.j && typeof k.j === "object" ? k.j : null;
+        var ok = !!j && j.ok === true;
+        var m = _dkFixKiroku();
+        if (ok)
+          (moto || []).forEach(function (x) {
+            delete m[x];
+          });
+        else if (!moto) m[_shiraseKagi()] = { mi: true, ids: ids };
+        _dkFixKaku(m);
+        if (ok) _shiraseTasu(j.n, j.n0);
+        else if (window.console && console.warn)
+          console.warn("[dk_seikyu_shirase]", k.kind, j && j.reason, k.err);
+        _dkFixObi();
+      }
+      var _shiraseSaiChu = false; // ［もう一度 確かめる］の 返事待ち
+      function _shiraseObi(box, m) {
+        var kazu = [];
+        var mi = [];
+        var n = 0;
+        var n0 = 0;
+        var ids = [];
+        Object.keys(m).forEach(function (x) {
+          if (m[x] && m[x].n) {
+            kazu.push(x);
+            n += m[x].n;
+            n0 += m[x].n0 || 0;
+          } else if (m[x] && m[x].mi) {
+            mi.push(x);
+            (m[x].ids || []).forEach(function (id) {
+              if (ids.indexOf(id) < 0) ids.push(id);
+            });
+          }
+        });
+        function dasu(cls, ji, kagi) {
+          var d = document.createElement("div");
+          d.className = "dkfix-obi" + cls;
+          d.innerHTML =
+            '<div class="dkfix-ji">' +
+            esc(ji) +
+            '</div><button class="dkfix-x" aria-label="閉じる">×</button>';
+          // 消すのは この 帯に 出ていた 分だけ（別の 画面が 後から 足した 分は 残す）
+          d.querySelector(".dkfix-x").onclick = function () {
+            var m2 = _dkFixKiroku();
+            kagi.forEach(function (x) {
+              delete m2[x];
+            });
+            _dkFixKaku(m2);
+            _dkFixObi();
+          };
+          box.appendChild(d);
+          return d;
+        }
+        if (n)
+          dasu(
+            " dkfix-shirase",
+            "請求書を外しました（" + n + "件" + (n0 ? "・うち0円 " + n0 + "件" : "") + "）",
+            kazu
+          );
+        if (mi.length) {
+          var d = dasu("", "請求書の額が変わったか確かめられませんでした", mi);
+          var b = document.createElement("button");
+          b.className = "btn btn-sm dkfix-okuru";
+          b.textContent = "もう一度 確かめる";
+          b.disabled = _shiraseSaiChu;
+          b.onclick = async function () {
+            if (_shiraseSaiChu) return;
+            _shiraseSaiChu = true;
+            b.disabled = true;
+            try {
+              await _seikyuShirase(ids, mi);
+            } finally {
+              _shiraseSaiChu = false;
+              _dkFixObi();
+            }
+          };
+          d.insertBefore(b, d.querySelector(".dkfix-x"));
+        }
       }
       async function deleteRow(id) {
         // 手で 足した 車つきの 行か（消す 前の 姿で 決める・TEGYOU）
@@ -67,6 +195,10 @@
           DB.filter(function (x) {
             return x.id === id && _teGyouKa(x);
           })[0] || null;
+        // ダイコメに つながる 行か（消す 前の 姿・B6 の 知らせ）
+        var tsunagari = DB.some(function (x) {
+          return x.id === id && _dkTsunagari(x);
+        });
         // ソフト削除（deleted_atを立てる＝後で復活可能）
         var d = await SB.from("meisai")
           .update({ deleted_at: new Date().toISOString() })
@@ -81,6 +213,7 @@
         // 消した 行の 帯は 消す（押しても 何も 起きない 帯を 残さない）2026-10-14
         var mDk = _dkFixKiroku();
         if (mDk[id]) {
+          _dkFixUriageNokosu(mDk, id); // 売上の 知らせは 残す（B6）
           delete mDk[id];
           _dkFixKaku(mDk);
         }
@@ -88,7 +221,8 @@
         renderList();
         updatePayBadge();
         toast("削除しました");
-        if (teGyou) _teGyouHazusu([id], [], [_teKagi(teGyou)]);
+        var teMatsu = teGyou ? _teGyouHazusu([id], [], [_teKagi(teGyou)]) : null;
+        if (tsunagari) _seikyuShiraseAto(teMatsu, [id]);
       }
       // ★手で 足した 車つきの 行 → 事務所の 車ごとの 請求書★ 2026-12-13 TEGYOU v5.1（2歩目）
       //   司さん「代行請求書アプリの方を編集してもダイコメの事務所の方に反映されんど」。
@@ -120,137 +254,3 @@
           date: String(row.日付 || "").slice(0, 10),
         };
       }
-      // 倉庫の 生の 行（extra）から 前の 車×日（p_mae）を 取る＝手元の 一覧の 値は 使わない（v5.1 X2）
-      function _teKuraMae(kura) {
-        var ex = kura && kura.extra && typeof kura.extra === "object" ? kura.extra : {};
-        if (ex.dk_source || ex.dk_ref) return null;
-        if (_teChushaJi(kura.destination)) return null; // 前が 駐車場代＝前の 車×日の 請求書の 額に 入っていなかった（6番）
-        var car = String(ex.dk_car == null ? "" : ex.dk_car).trim();
-        var date = String(kura.date || "").slice(0, 10);
-        if (!car || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-        return { car: car, date: date };
-      }
-      function _teGyouNa(kagi) {
-        var mita = {};
-        return kagi
-          .filter(function (k) {
-            if (!k || !k.car) return false;
-            var s = k.car + "|" + k.date;
-            if (mita[s]) return false;
-            mita[s] = true;
-            return true;
-          })
-          .map(function (k) {
-            return k.car + " " + (k.date ? mdShort(k.date) : "");
-          })
-          .join("・");
-      }
-      var _teGyouBan = 0;
-      async function _teGyouHazusu(ids, mae, kagi) {
-        var na = _teGyouNa((kagi || []).concat(mae || []));
-        var yobi = "te:" + Date.now() + ":" + (_teGyouBan += 1); // 呼び 1回に 帯 1本
-        try {
-          if (!SB || typeof SB.rpc !== "function") return _teGyouKotae(yobi, na, { kind: "buhin" });
-          var ses = await SB.auth.getSession(); // 鍵は 毎回 取り直す
-          var tok = ses && ses.data && ses.data.session && ses.data.session.access_token;
-          if (!tok || !kagiMon(tok)) {
-            if (!tok && LOGGED_IN_ID) kagiKireta();
-            return _teGyouKotae(yobi, na, { kind: "login" });
-          }
-          var ctl = typeof AbortController === "function" ? new AbortController() : null;
-          var q = SB.rpc("dk_te_gyou_hazusu", { p_ids: ids, p_mae: mae || [] });
-          if (ctl && q && typeof q.abortSignal === "function") q = q.abortSignal(ctl.signal);
-          var tm;
-          var r = await Promise.race([
-            Promise.resolve(q),
-            new Promise(function (res) {
-              tm = setTimeout(function () {
-                if (ctl) ctl.abort();
-                res({ _matta: true });
-              }, TE_GYOU_MATSU_MS);
-            }),
-          ]);
-          clearTimeout(tm);
-          if (!r || r._matta) return _teGyouKotae(yobi, na, { kind: "todoku" });
-          if (r.error) return _teGyouKotae(yobi, na, { kind: "todoku", err: r.error.message });
-          return _teGyouKotae(yobi, na, { kind: "henji", j: r.data });
-        } catch (e) {
-          return _teGyouKotae(yobi, na, { kind: "todoku", err: e && e.message });
-        }
-      }
-      // ★受け口★ 成功は j.ok===true の 時だけ（知らない 形は 全部 失敗の 側）
-      function _teGyouYomu(k) {
-        var KAKUNIN =
-          "この 車・日に 事務所が 請求書の 額を 打っていたら、ダイコメの「入力」で 請求書の 欄を 確かめてください。";
-        var HAZUSENU = "事務所が 入力の 画面で 打っていた 請求書の 額を 外せませんでした";
-        if (k.kind === "buhin")
-          return {
-            dame: true,
-            ji:
-              HAZUSENU + "（画面の 部品が 読めません）。画面を 読み込み直してください。" + KAKUNIN,
-          };
-        if (k.kind === "login")
-          return {
-            dame: true,
-            ji: HAZUSENU + "（ログインが 切れていました）。ログインし直してください。" + KAKUNIN,
-          };
-        if (k.kind === "todoku")
-          return {
-            dame: true,
-            ji:
-              "事務所に 届いたか 分かりません（通信が 切れたか 返事が 来ませんでした）。" + KAKUNIN,
-          };
-        var j = k.j && typeof k.j === "object" ? k.j : null;
-        var r = j && typeof j.reason === "string" ? j.reason : "";
-        var n = Number(j && j.n) || 0;
-        var n0 = Number(j && j.n0) || 0;
-        if (j && j.ok === true) return { dame: false, n: n, n0: n0 };
-        if (r === "old_name")
-          return {
-            dame: true,
-            n: n,
-            n0: n0,
-            ji: "車の名前が変わっています。請求書アプリを開き直して車を選び直してください",
-          };
-        if (r === "off")
-          return { dame: true, ji: HAZUSENU + "（ダイコメの 会社が 止まっています）。" + KAKUNIN };
-        if (r === "no_company" || r === "no_user")
-          return { dame: true, ji: HAZUSENU + "（ダイコメの 会社が 見つかりません）。" + KAKUNIN };
-        if (r === "error")
-          return {
-            dame: true,
-            ji: HAZUSENU + "（事務所で 失敗しました・何も 変わっていません）。" + KAKUNIN,
-          };
-        return { dame: true, ji: "事務所から 分からない 返事が 来ました。" + KAKUNIN };
-      }
-      function _teGyouKotae(yobi, na, k) {
-        var y = _teGyouYomu(k);
-        var ji = [];
-        // 外した 時は 知らせる（11-15 司さん：黙って 現金を 変えない・0＝請求書なし は 字で 分ける）
-        if (y.n > 0)
-          ji.push(
-            "事務所が 入力の 画面で 打っていた 請求書の 額を、この 直しで 外しました（" +
-              y.n +
-              "件" +
-              (y.n0 > 0 ? "・うち 請求書なし（0）と 打っていた " + y.n0 + "件" : "") +
-              "）。入力の 画面の 請求書の 欄は この 車・日の 明細の 合計に なり、運転手から 受け取る 現金が 変わります。"
-          );
-        if (y.dame) ji.push(y.ji);
-        if (!ji.length) return y;
-        var m = _dkFixKiroku();
-        m[yobi] = {
-          shirase: !y.dame,
-          ji: ji.join(""),
-          na: na,
-          at: new Date().toISOString(),
-        };
-        _dkFixKaku(m);
-        _dkFixObi();
-        if (y.dame && window.console && console.warn)
-          console.warn("[dk_te_gyou_hazusu]", na, k && k.kind, k && k.j && k.j.reason, k && k.err);
-        return y;
-      }
-
-      /* ===================================================================
-      会社マスタ（チェック / ドラッグ / 幅）
-      =================================================================== */

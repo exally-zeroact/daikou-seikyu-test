@@ -44,6 +44,7 @@ function tsukuru({ rpc, tok = "t", kagiOk = true, matsu } = {}) {
     src = src.replace(/var TE_GYOU_MATSU_MS = \d+;/, "var TE_GYOU_MATSU_MS = " + matsu + ";");
   const kiroku = {};
   const yobi = [];
+  const tashita = []; // 請求書の 知らせの 入れ物へ 足した 数（B6・中身は seikyu-shirase.test.js）
   const SB =
     rpc === null
       ? null
@@ -68,6 +69,9 @@ function tsukuru({ rpc, tok = "t", kagiOk = true, matsu } = {}) {
       Object.assign(kiroku, m);
     },
     _dkFixObi: () => {},
+    _shiraseTasu: (n, n0) => {
+      if (n > 0) tashita.push([n, n0]);
+    },
     window: { console: { warn: () => {} } },
     console: { warn: () => {} },
   };
@@ -77,7 +81,7 @@ function tsukuru({ rpc, tok = "t", kagiOk = true, matsu } = {}) {
     src + "; return { _teGyouKa, _teKagi, _teKuraMae, _teGyouHazusu, _teGyouYomu, _teChushaJi };"
   );
   const o = f(...names.map((n) => env[n]));
-  return { ...o, kiroku, yobi };
+  return { ...o, kiroku, yobi, tashita };
 }
 const obi = (k) => Object.values(k);
 
@@ -159,15 +163,20 @@ describe("rpc の 呼び と 受け口", () => {
     await t._teGyouHazusu(["a"], [], [{ car: "1466", date: "2026-12-08" }]);
     expect(obi(t.kiroku)).toHaveLength(0);
   });
-  it("外した＝11-15 の 知らせ（件数・0 は 字で 分ける）・車と 日を 名指し", async () => {
+  it("外した＝数を 1つの 入れ物へ 足す（車×日に 結ばない・B6）・自分の 帯は 出さない", async () => {
     const t = tsukuru({ rpc: async () => ({ data: { ok: true, n: 2, n0: 1 }, error: null }) });
     await t._teGyouHazusu(["a"], [], [{ car: "1466", date: "2026-12-08" }]);
-    const b = obi(t.kiroku);
-    expect(b).toHaveLength(1);
-    expect(b[0].shirase).toBe(true);
-    expect(b[0].na).toBe("1466 12/08");
-    expect(b[0].ji).toContain("外しました（2件・うち 請求書なし（0）と 打っていた 1件）");
-    expect(b[0].ji).toContain("運転手から 受け取る 現金が 変わります");
+    expect(t.tashita).toEqual([[2, 1]]);
+    expect(obi(t.kiroku)).toHaveLength(0);
+  });
+  it("old_name でも 外した 数は 足す・失敗の 帯も 出す", async () => {
+    const t = tsukuru({
+      rpc: async () => ({ data: { ok: false, reason: "old_name", n: 1, n0: 0 }, error: null }),
+    });
+    await t._teGyouHazusu(["a"], [], [{ car: "1466", date: "2026-12-08" }]);
+    expect(t.tashita).toEqual([[1, 0]]);
+    expect(obi(t.kiroku)).toHaveLength(1);
+    expect(obi(t.kiroku)[0].ji).not.toContain("外しました");
   });
   for (const [reason, ji] of [
     ["off", "ダイコメの 会社が 止まっています"],

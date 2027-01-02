@@ -358,10 +358,15 @@
         //   行き先を 変えて 駐車場代か 否かが 変わった 時も 呼ぶ（請求書の 額に 入る／入らないが 変わる・6番 2026-12-14）
         var teChushaKaeta =
           !!kura && _teChushaJi(kura.destination) !== _teChushaJi(ato && ato.行き先);
+        var teMatsu = null;
         if (!dkGyou && (kaeta.金額 || kaeta.日付 || carKaeta || modoshita || teChushaKaeta)) {
           var teMae = modoshita ? null : _teKuraMae(kura);
           if (teMae || _teGyouKa(ato))
-            _teGyouHazusu([id], teMae ? [teMae] : [], _teGyouKa(ato) ? [_teKagi(ato)] : []);
+            teMatsu = _teGyouHazusu(
+              [id],
+              teMae ? [teMae] : [],
+              _teGyouKa(ato) ? [_teKagi(ato)] : []
+            );
         }
         // ★事務所の売上へ 戻す★ 2026-09-03（司さん「一覧で金額とか修正したら事務所の売上とかも自動で修正されるように」）
         //   ★客が 額を 変えた 時 だけ★（別の 画面の 額を 読んだ だけで 送ると、事務所の 直しを 送り返す）
@@ -377,4 +382,6 @@
           // 戻した 知らせ（1.7秒）で 上の 知らせが 消えない ように 出し直す
           if (shiraseJi) toast(shiraseJi, 8000);
         }
+        // ★知らせるだけ★（B6）額を 消す 口の 後に 1回。前（倉庫の 値）か 後に ダイコメに つながる 行だけ
+        if (_dkTsunagari(kura && kura.extra) || _dkTsunagari(ato)) _seikyuShiraseAto(teMatsu, [id]);
       }
